@@ -9,6 +9,10 @@ __pycache__/
 *.env
 # uploaded papers and databases
 data/
+data-*/
+SUBMISSION_ACCESS.txt
+*.zip
+tools/
 *.db
 *.db-*
 uploads/

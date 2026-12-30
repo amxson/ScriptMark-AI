@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -40,7 +40,7 @@ def _public(user: User):
 
 
 @router.post("/login")
-def login(body: Login, response: Response, db: Session = Depends(get_db)):
+def login(body: Login, request: Request, response: Response, db: Session = Depends(get_db)):
     user = db.query(User).filter_by(email=body.email.strip().lower()).first()
     bad = HTTPException(401, "Invalid email or password.")
     if user and user.locked_until and user.locked_until > now():
@@ -61,7 +61,8 @@ def login(body: Login, response: Response, db: Session = Depends(get_db)):
     token = secrets.token_urlsafe(32)
     db.add(AuthSession(token_hash=_digest(token), user_id=user.id, expires_at=now() + timedelta(hours=8)))
     db.commit()
-    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", max_age=8 * 3600)
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=https, max_age=8 * 3600)
     return _public(user)
 
 

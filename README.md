@@ -2,29 +2,56 @@
 
 AI-assisted marking of English handwritten short answers. Recommendations are **provisional**; the instructor decides every mark.
 
-## Start (Windows, PowerShell)
+## Features (Sprint 1)
+
+| Story | Feature |
+|---|---|
+| US-01 | Instructor sign-in; each instructor sees only their own exams |
+| US-02 | Create, edit and delete exams with typed confirmation |
+| US-03 | Questions with marks; exam total calculated automatically |
+| US-04 | Model answers |
+| US-05 | Weighted rubric with mismatch warning |
+| US-06 | Batch upload of PDF, JPG and PNG papers |
+| US-07 | Blur, darkness and orientation warnings |
+| US-08 | Scan beside editable handwriting transcription, page by page |
+| US-09 | Provisional AI score with evidence per criterion and history |
+| US-10 | Progress dashboard with retry |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    B[React and TypeScript] -->|session cookie| A[FastAPI]
+    A --> D[(SQLite)]
+    A --> F[File storage]
+    W[Background worker] --> D
+    W --> F
+    W --> C[OpenCV checks]
+    W --> O[TrOCR handwriting model]
+    W --> S[Entailment scoring]
+```
+
+## Install
+
+Needs Windows, Python 3.13, Node 20+, about 4 GB of free memory and 4 GB of disk.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\start.ps1
 ```
 
-Open http://127.0.0.1:8000.
-
-Needs Python 3.13 and Node 20+. Once per machine, with internet, download the models:
-
 ```powershell
 .\.venv\Scripts\python.exe download_models.py
 ```
-
-That fetches the scoring models and the small recogniser (about 1.1 GB). For the larger, default-preferred recogniser (1.3 GB):
 
 ```powershell
 .\.venv\Scripts\python.exe download_models.py microsoft/trocr-base-handwritten
 ```
 
-After that the app runs offline. This machine already has them all.
+Run the first command once to create the environment (stop it with Ctrl+C), download the models with the other two, then run the first again and open http://127.0.0.1:8000. After the download the app runs offline.
 
-Demo accounts: `demo@scriptmark.test` and `other@scriptmark.test` (to show ownership). Both use the password in the local file `demo.env`, which is not committed. On a fresh copy, `start.ps1` generates one and prints it. Local demonstration only.
+## Accounts
+
+The local demo accounts are `demo@scriptmark.test` and `other@scriptmark.test`; `start.ps1` creates them and writes their password to `demo.env`. A dedicated `teacher@scriptmark.test` account is created by `backend/seed_teacher.py`. Passwords are never stored in this repository; the teacher's is supplied with the submission.
 
 ## Sample papers
 
