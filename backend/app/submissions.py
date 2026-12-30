@@ -1,0 +1,339 @@
+"""US-06 to US-10: batch upload, processing status, review and provisional scores."""
+import hashlib
+import io
+import os
+import shutil
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path, PurePosixPath
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from . import db as database
+from .auth import current_user
+from .db import get_db
+from .exams import owned_exam
+from .models import Answer, Exam, Page, Question, Submission, User, now
+from .pipeline import quality, scoring, worker
+
+MAX_BATCH = 50
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    if os.environ.get("SCRIPTMARK_WORKER") != "0":
+        worker.start()
+    yield
+
+
+router = APIRouter(prefix="/api", lifespan=_lifespan)
+
+
+def owned_submission(submission_id: int, user: User, db: Session) -> Submission:
+    sub = db.get(Submission, submission_id)
+    exam = db.get(Exam, sub.exam_id) if sub else None
+    if not exam or exam.deleted_at or exam.owner_id != user.id:
+        raise HTTPException(404, "Submission not found.")
+    return sub
+
+
+def owned_answer(answer_id: int, user: User, db: Session) -> Answer:
+    answer = db.get(Answer, answer_id)
+    if not answer:
+        raise HTTPException(404, "Answer not found.")
+    owned_submission(answer.submission_id, user, db)
+    return answer
+
+
+def page_texts(a: Answer) -> list[dict]:
+    if a.page_texts:
+        return a.page_texts
+    pages = sorted({r["page"] for r in a.regions})
+    if a.ocr_text is None or len(pages) != 1:  # read before per-page text existed: cannot be split
+        return []
+    return [{"page": pages[0], "ocr": a.ocr_text, "edited": a.edited_text, "confidence": a.ocr_confidence}]
+
+
+def history_json(a: Answer, q: Question):
+    """Newest first. A record is current only if it is the latest and still matches every input."""
+    text = a.edited_text if a.edited_text is not None else a.ocr_text
+    now_text, now_setup = scoring.text_hash(text or ""), scoring.setup_hash(q)
+    out = []
+    for position, r in enumerate(reversed(a.history)):
+        changed = [label for label, old, new in (("answer text", r.text_hash, now_text),
+                                                 ("marking setup", r.setup_hash, now_setup)) if old != new]
+        out.append({"id": r.id, "created_at": r.created_at.isoformat() + "Z", "score": r.score,
+                    "max_mark": r.max_mark, "model": r.model, "changed": changed,
+                    "current": position == 0 and not changed and a.score_status == "ready"})
+    return out
+
+
+def answer_json(a: Answer, q: Question):
+    return {
+        "page_texts": page_texts(a), "history": history_json(a, q),
+        "id": a.id, "question_id": a.question_id, "question_number": q.number, "prompt": q.prompt,
+        "max_mark": q.max_mark, "regions": a.regions, "ocr_text": a.ocr_text, "edited_text": a.edited_text,
+        "ocr_confidence": a.ocr_confidence, "ocr_model": a.ocr_model, "score_status": a.score_status,
+        "score": a.score if a.score_status in ("ready", "stale") else None,
+        "score_message": a.score_message, "score_model": a.score_model, "evidence": a.evidence or [],
+    }
+
+
+def submission_json(sub: Submission, exam: Exam):
+    ready = [a for a in sub.answers if a.score_status == "ready"]
+    return {
+        "id": sub.id, "label": sub.label, "filename": sub.filename, "stage": sub.stage,
+        "job_state": sub.job_state, "message": sub.message, "created_at": sub.created_at.isoformat() + "Z",
+        "page_count": len(sub.pages),
+        "warnings": [{"page": p.number, **w} for p in sub.pages for w in (p.warnings or [])],
+        "needs_mapping": not sub.answers,
+        "scores": {"ready": len(ready), "total": len(exam.questions),
+                   "score": round(sum(a.score for a in ready), 2) if ready else None,
+                   "max": round(sum(q.max_mark for q in exam.questions), 4)},
+    }
+
+
+def detail_json(sub: Submission, db: Session):
+    db.refresh(sub)
+    exam = db.get(Exam, sub.exam_id)
+    ids = [i for (i,) in db.query(Submission.id).filter_by(exam_id=exam.id).order_by(Submission.id)]
+    at = ids.index(sub.id)
+    questions = {q.id: q for q in exam.questions}
+    answers = sorted((a for a in sub.answers if a.question_id in questions),
+                     key=lambda a: questions[a.question_id].number)
+    return submission_json(sub, exam) | {
+        "exam_id": exam.id,
+        "pages": [{"id": p.id, "number": p.number, "warnings": p.warnings or []} for p in sub.pages],
+        "answers": [answer_json(a, questions[a.question_id]) for a in answers],
+        "previous_id": ids[at - 1] if at else None,
+        "next_id": ids[at + 1] if at + 1 < len(ids) else None,
+    }
+
+
+def _store(db: Session, exam: Exam, filename: str, data: bytes, key: str) -> Submission:
+    images = quality.load_pages(data)
+    folder = PurePosixPath("uploads") / str(exam.id) / uuid.uuid4().hex
+    target = database.DATA_DIR / folder
+    target.mkdir(parents=True)
+    try:
+        original = folder / f"original.{quality.sniff(data)}"  # never use the client's name as a path
+        (database.DATA_DIR / original).write_bytes(data)
+        sub = Submission(exam_id=exam.id, label=Path(filename).stem[:200] or "paper", filename=filename[:300],
+                         file_path=str(original), upload_key=key)
+        for number, image in enumerate(images, 1):
+            path = folder / f"page{number}.png"
+            image.save(database.DATA_DIR / path)
+            sub.pages.append(Page(number=number, image_path=str(path), warnings=[], metrics={}))
+        sub.answers = worker.default_mapping(exam, list(range(1, len(images) + 1)))
+        db.add(sub)
+        db.commit()
+        return sub
+    except Exception:
+        db.rollback()
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+
+
+@router.post("/exams/{exam_id}/submissions")
+def upload(exam_id: int, files: list[UploadFile] = File(...), user: User = Depends(current_user),
+           db: Session = Depends(get_db)):
+    exam = owned_exam(exam_id, user, db)
+    if len(files) > MAX_BATCH:
+        raise HTTPException(400, f"Upload at most {MAX_BATCH} files at a time.")
+    accepted, duplicates, rejected = [], [], []
+    for f in files:
+        name = Path((f.filename or "paper").replace("\\", "/")).name
+        data = f.file.read(quality.MAX_FILE_BYTES + 1)
+        key = hashlib.sha256(data).hexdigest()
+        if db.query(Submission.id).filter_by(exam_id=exam_id, upload_key=key).first():
+            duplicates.append({"filename": name})
+            continue
+        try:
+            accepted.append(_store(db, exam, name, data, key))
+        except quality.BadFile as exc:
+            rejected.append({"filename": name, "reason": str(exc)})
+        except IntegrityError:
+            duplicates.append({"filename": name})
+        except OSError:
+            rejected.append({"filename": name, "reason": "The file could not be saved."})
+    worker.wake()
+    for sub in accepted:
+        db.refresh(sub)
+    return {"accepted": [submission_json(s, exam) for s in accepted], "duplicates": duplicates, "rejected": rejected}
+
+
+@router.get("/exams/{exam_id}/submissions")
+def list_submissions(exam_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    exam = owned_exam(exam_id, user, db)
+    subs = db.query(Submission).filter_by(exam_id=exam_id).order_by(Submission.id).all()
+    return {"items": [submission_json(s, exam) for s in subs], "counts": {
+        "total": len(subs),
+        "ready": sum(s.stage == "ready_for_review" and s.job_state == "idle" for s in subs),
+        "processing": sum(s.job_state in ("queued", "running") for s in subs),
+        "attention": sum(s.job_state in ("failed", "blocked") for s in subs),
+    }}
+
+
+@router.get("/submissions/{submission_id}")
+def get_submission(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return detail_json(owned_submission(submission_id, user, db), db)
+
+
+@router.get("/pages/{page_id}/image")
+def page_image(page_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    page = db.get(Page, page_id)
+    if not page:
+        raise HTTPException(404, "Page not found.")
+    owned_submission(page.submission_id, user, db)
+    path = database.DATA_DIR / page.image_path
+    if not path.is_file():
+        raise HTTPException(404, "Page image is missing.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-cache"})
+
+
+class Region(BaseModel):
+    page: int = Field(ge=1)
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+
+
+class MappedAnswer(BaseModel):
+    question_id: int
+    regions: list[Region] = Field(min_length=1, max_length=20)
+
+
+class Mapping(BaseModel):
+    answers: list[MappedAnswer] = Field(min_length=1)
+
+
+def _idle_only(sub: Submission):
+    if sub.job_state == "running":
+        raise HTTPException(409, "This paper is being processed. Try again in a moment.")
+
+
+def _queue(db: Session, sub: Submission):
+    # Conditional update: the worker may have claimed this paper since it was checked.
+    claimed = db.query(Submission).filter(Submission.id == sub.id, Submission.job_state != "running") \
+        .update({"job_state": "queued", "message": "", "updated_at": now()}, synchronize_session=False)
+    if not claimed:
+        db.rollback()
+        raise HTTPException(409, "This paper is being processed. Try again in a moment.")
+    db.commit()
+    db.refresh(sub)
+    worker.wake()
+
+
+@router.put("/submissions/{submission_id}/mapping")
+def set_mapping(submission_id: int, body: Mapping, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    sub = owned_submission(submission_id, user, db)
+    _idle_only(sub)
+    exam = db.get(Exam, sub.exam_id)
+    question_ids = {q.id for q in exam.questions}
+    pages = {p.number for p in sub.pages}
+    if len({a.question_id for a in body.answers}) != len(body.answers):
+        raise HTTPException(400, "Each question can be mapped only once.")
+    existing = {a.question_id: a for a in sub.answers}
+    answers = []
+    for item in body.answers:
+        if item.question_id not in question_ids:
+            raise HTTPException(400, "A mapped question does not belong to this exam.")
+        regions = [r.model_dump() for r in item.regions]
+        for r in regions:
+            if r["page"] not in pages or r["x"] + r["w"] > 1.001 or r["y"] + r["h"] > 1.001:
+                raise HTTPException(400, "A region is outside the paper.")
+        answer = existing.get(item.question_id) or Answer(question_id=item.question_id)
+        if answer.regions != regions:
+            # Text and score belonged to a different part of the page.
+            answer.edited_text = answer.ocr_text = answer.ocr_confidence = answer.score = None
+            answer.score_status, answer.score_message, answer.evidence = "pending", "", []
+            answer.page_texts = []
+        answer.regions = regions
+        answers.append(answer)
+    sub.answers = answers
+    if sub.stage != "uploaded":
+        sub.stage = "quality_checked"
+    _queue(db, sub)
+    return detail_json(sub, db)
+
+
+@router.post("/submissions/{submission_id}/retry")
+def retry(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    sub = owned_submission(submission_id, user, db)
+    _idle_only(sub)
+    if sub.job_state == "idle" and sub.stage == "ready_for_review":
+        if not any(a.score_status == "unavailable" for a in sub.answers):
+            raise HTTPException(409, "There is no failed step to retry.")
+        sub.stage = "ocr_extracted"
+    _queue(db, sub)
+    return submission_json(sub, db.get(Exam, sub.exam_id))
+
+
+@router.post("/submissions/{submission_id}/process-anyway")
+def process_anyway(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    sub = owned_submission(submission_id, user, db)
+    _idle_only(sub)
+    if not any(p.warnings for p in sub.pages):
+        raise HTTPException(409, "This paper has no quality warnings to override.")
+    sub.ignore_quality = True
+    if sub.job_state == "blocked":
+        _queue(db, sub)
+    else:
+        db.commit()
+    return submission_json(sub, db.get(Exam, sub.exam_id))
+
+
+@router.delete("/submissions/{submission_id}")
+def delete_submission(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    sub = owned_submission(submission_id, user, db)
+    _idle_only(sub)
+    folder = (database.DATA_DIR / sub.file_path).parent
+    db.delete(sub)
+    db.commit()
+    shutil.rmtree(folder, ignore_errors=True)
+    return {"ok": True}
+
+
+class TextIn(BaseModel):
+    text: str = Field(max_length=20000)
+    page: int | None = None  # required when the answer spans several pages
+
+
+@router.put("/answers/{answer_id}/text")
+def save_text(answer_id: int, body: TextIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    answer = owned_answer(answer_id, user, db)
+    _idle_only(db.get(Submission, answer.submission_id))
+    pages = [dict(p) for p in page_texts(answer)]
+    if body.page is None and len(pages) > 1:
+        raise HTTPException(400, "Say which page this text belongs to.")
+    if pages:
+        entry = next((p for p in pages if body.page in (None, p["page"])), None)
+        if not entry:
+            raise HTTPException(400, "This question has no text on that page.")
+        entry["edited"] = body.text
+        answer.page_texts = pages
+        parts = [p["ocr"] if p["edited"] is None else p["edited"] for p in pages]
+        answer.edited_text = "\n".join(t for t in parts if t)
+    else:
+        answer.edited_text = body.text
+    answer.score_status = "stale"
+    answer.score_message = "The text was edited. Rescore to update the recommendation."
+    db.commit()
+    return answer_json(answer, db.get(Question, answer.question_id))
+
+
+@router.post("/answers/{answer_id}/rescore")
+def rescore(answer_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    answer = owned_answer(answer_id, user, db)
+    sub = db.get(Submission, answer.submission_id)
+    _idle_only(sub)
+    if answer.ocr_text is None and answer.edited_text is None:
+        raise HTTPException(409, "Text has not been extracted yet.")
+    worker.apply_score(db, answer)
+    db.commit()
+    return answer_json(answer, db.get(Question, answer.question_id))
