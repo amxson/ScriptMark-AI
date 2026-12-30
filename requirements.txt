@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+pypdfium2
+opencv-python-headless
+numpy
+pillow
+torch
+transformers
+sentence-transformers
+sentencepiece
+argon2-cffi
+python-multipart
+pytest
+httpx

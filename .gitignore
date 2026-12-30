@@ -1,0 +1,23 @@
+# environments and builds
+.venv/
+node_modules/
+frontend/dist/
+__pycache__/
+.pytest_cache/
+*.tsbuildinfo
+# credentials
+*.env
+# uploaded papers and databases
+data/
+*.db
+*.db-*
+uploads/
+# model weights
+*.safetensors
+*.bin
+*.pt
+*.onnx
+# generated
+*.log
+e2e/screenshots/
+evaluation/features.json
