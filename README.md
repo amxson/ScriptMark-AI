@@ -31,23 +31,21 @@ flowchart LR
     W --> S[Entailment scoring]
 ```
 
-## Install
+## Install and run
 
-Needs Windows, Python 3.13, Node 20+, about 4 GB of free memory and 4 GB of disk.
+Needs Windows, Python 3.13 and Node 20+ on the PATH, about 4 GB of free memory, 5 GB of disk and an internet connection for the first start.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\start.ps1
 ```
 
-```powershell
-.\.venv\Scripts\python.exe download_models.py
-```
+The first start installs packages, builds the interface and downloads the models (about 1.1 GB besides the packages), then serves http://127.0.0.1:8000. The demo password is printed in the window and saved in `demo.env`. Later starts work offline.
+
+Optional, more accurate handwriting model (1.3 GB more, used automatically once present):
 
 ```powershell
 .\.venv\Scripts\python.exe download_models.py microsoft/trocr-base-handwritten
 ```
-
-Run the first command once to create the environment (stop it with Ctrl+C), download the models with the other two, then run the first again and open http://127.0.0.1:8000. After the download the app runs offline.
 
 ## Accounts
 
