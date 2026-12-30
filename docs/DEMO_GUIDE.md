@@ -1,7 +1,7 @@
 # Demonstration and defence guide
 
 Start with `start.ps1`, open http://127.0.0.1:8000, sign in as `demo@scriptmark.test` (password in `demo.env`).
-**Ten minutes before:** upload any one paper and delete it, so the models are already loaded.
+Load the demonstration papers first (see the README). **Ten minutes before:** upload any one paper and delete it, so the models are already loaded.
 The order to present in is the 12-step table in `../README.md`.
 
 ## The system in one breath

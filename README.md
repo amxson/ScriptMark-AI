@@ -49,7 +49,17 @@ Optional, more accurate handwriting model (1.3 GB more, used automatically once 
 
 ## Accounts
 
-The local demo accounts are `demo@scriptmark.test` and `other@scriptmark.test`; `start.ps1` creates them and writes their password to `demo.env`. A dedicated `teacher@scriptmark.test` account is created by `backend/seed_teacher.py`. Passwords are never stored in this repository; the teacher's is supplied with the submission.
+`demo@scriptmark.test` and `other@scriptmark.test` (to show that exams are private). `start.ps1` creates them, prints their shared password and saves it in `demo.env`. No password is stored in this repository.
+
+## Load the demonstration papers
+
+Once, after the first start: stop the server (Ctrl+C), then
+
+```powershell
+cd backend; ..\.venv\Scripts\python.exe prepare_demo.py; cd ..
+```
+
+This processes three three-question papers (A, B, C) into the demo exam. It takes a few minutes. Then run `start.ps1` again.
 
 ## Sample papers
 
@@ -67,7 +77,7 @@ The local demo accounts are `demo@scriptmark.test` and `other@scriptmark.test`; 
 
 ## Demonstration walkthrough (about 7 minutes)
 
-Before the demo: start the app and upload any one paper so the models are loaded. `backend\\prepare_demo.py` (server stopped) recreates the demo exam.
+Before the demo: start the app and upload any one paper so the models are loaded. See "Load the demonstration papers" above.
 
 | Step | Do | Shows |
 |---|---|---|
@@ -84,7 +94,7 @@ Before the demo: start the app and upload any one paper so the models are loaded
 | 11 | Edit the text, **Save draft**, **Recalculate**, open **Recommendation history** | US-08, US-09 |
 | 12 | Sign in as `other@scriptmark.test`: no exams are visible | US-01 |
 
-More: `docs/DEMO_GUIDE.md` (examiner questions), `docs/REPORT_UPDATES.md` (diagrams to change), `docs/SCORING.md`.
+More: `docs/IMPLEMENTATION_REPORT.md` (stories, verification, screenshots), `docs/DEMO_GUIDE.md` and `docs/SCORING.md`.
 
 ## Checks
 

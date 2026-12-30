@@ -6,9 +6,12 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 
-if (-not (Test-Path $py)) {
-    python -m venv .venv
+$installed = Join-Path $PSScriptRoot ".venv\packages-installed"
+if (-not (Test-Path $installed)) {
+    if (-not (Test-Path $py)) { python -m venv .venv }
     & $py -m pip install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { throw "Package installation failed. Check the internet connection and run start.ps1 again." }
+    New-Item -ItemType File $installed | Out-Null
 }
 if (-not (Test-Path "frontend\dist\index.html")) {
     Push-Location frontend
