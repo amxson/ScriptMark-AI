@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { api, errorText, ExamDetail, isActive, mark, Submission } from "../api";
+import { api, errorText, ExamDetail, isActive, mark, paperRef, Submission } from "../api";
 import { ago, ConfirmDialog, ErrorBox, Loading, PageHeader, rememberExam, useLoad, usePoll } from "../ui";
 import { ReplaceDialog, UploadDialog } from "./Upload";
 
@@ -60,7 +60,7 @@ export default function Dashboard() {
   const [deleting, setDeleting] = useState<Submission>();
   const [replacing, setReplacing] = useState<Submission>();
   const [actionError, setActionError] = useState("");
-  const [busyId, setBusyId] = useState<number>();
+  const [busyId, setBusyId] = useState<string>();
   usePoll(!!list.data?.items.some(isActive), list.reload);
   const loaded = exam.data?.id;
   useEffect(() => { if (loaded) rememberExam(loaded); }, [loaded]);
@@ -77,10 +77,10 @@ export default function Dashboard() {
     setBusyId(undefined);
   };
 
-  const term = search.trim().toLowerCase().replace(/^#?p-/, "#");
+  const term = search.trim().toLowerCase();
   const items = list.data?.items ?? [];
   const rows = items.filter((s) =>
-    FILTERS[filter][1](s) && (!term || `#${s.id} ${s.label} ${s.filename}`.toLowerCase().includes(term)));
+    FILTERS[filter][1](s) && (!term || `${paperRef(s.id)} ${s.label} ${s.filename}`.toLowerCase().includes(term)));
   const counts = list.data?.counts;
   const updated = items.map((s) => s.updated_at).sort().at(-1);
   const cards = [
@@ -136,7 +136,7 @@ export default function Dashboard() {
                   const pages = `${s.page_count} page${s.page_count === 1 ? "" : "s"}`;
                   return (
                     <tr key={s.id} data-testid="submission-row">
-                      <td data-label="Paper ID"><strong>#P-{s.id}</strong></td>
+                      <td data-label="Paper ID"><strong title={s.id}>{paperRef(s.id)}</strong></td>
                       <td data-label="Student Ref"><div>{s.label}<div className="small muted">{s.filename} · {pages}</div></div></td>
                       <td data-label="Pipeline State" className="messages">
                         <div>

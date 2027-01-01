@@ -16,3 +16,4 @@ httpx==0.29.0
 protobuf==7.36.2
 tiktoken==0.14.0
 psycopg[binary]==3.3.11
+cryptography==51.0.1

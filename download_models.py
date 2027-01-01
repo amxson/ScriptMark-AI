@@ -8,9 +8,9 @@ os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 
 from huggingface_hub import list_repo_files, snapshot_download
 
-# Pass microsoft/trocr-base-handwritten as an argument for the larger recogniser (1.3 GB).
+# The design document names TrOCR base. Pass microsoft/trocr-small-handwritten for a much smaller recogniser.
 MODELS = ["sentence-transformers/all-MiniLM-L6-v2", "cross-encoder/nli-deberta-v3-base",
-          "microsoft/trocr-small-handwritten"]
+          "microsoft/trocr-base-handwritten"]
 SKIP = ["*.h5", "*.msgpack", "*.ot", "*.onnx", "onnx/*", "openvino/*", "tf_*", "rust_*"]
 
 

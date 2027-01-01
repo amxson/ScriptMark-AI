@@ -7,7 +7,7 @@ import { ConfirmDialog, ErrorBox, Loading, PageHeader, rememberExam, useLoad, us
 export default function Questions() {
   const { examId } = useParams();
   const { data: exam, error, reload } = useLoad(() => api<ExamDetail>(`/exams/${examId}`), `q${examId}`);
-  const [selected, setSelected] = useState<number | "new">();
+  const [selected, setSelected] = useState<string>();
   const [dirty, setDirty] = useState(false);
   useUnsavedGuard(dirty);
   const loaded = exam?.id;
@@ -18,7 +18,7 @@ export default function Questions() {
 
   const current = selected ?? exam.questions[0]?.id ?? "new";
   const question = exam.questions.find((q) => q.id === current);
-  const select = (s: number | "new") => {
+  const select = (s: string) => {
     if (s === current) return;
     if (dirty && !window.confirm("Discard unsaved changes to this question?")) return;
     setDirty(false);

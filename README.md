@@ -22,7 +22,7 @@ AI-assisted marking of English handwritten short answers. Recommendations are **
 ```mermaid
 flowchart LR
     B[React and TypeScript] -->|session cookie| A[FastAPI]
-    A --> D[(SQLite)]
+    A --> D[(PostgreSQL 16)]
     A --> F[File storage]
     W[Background worker] --> D
     W --> F
@@ -33,19 +33,17 @@ flowchart LR
 
 ## Install and run
 
-Needs Windows, Python 3.13 and Node 20+ on the PATH, about 4 GB of free memory, 5 GB of disk and an internet connection for the first start.
+Needs Windows, Python 3.13 and Node 20+ on the PATH, about 4 GB of free memory, 7 GB of disk and an internet connection for the first start.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\start.ps1
 ```
 
-The first start installs packages, builds the interface and downloads the models (about 1.1 GB besides the packages), then serves http://127.0.0.1:8000. The demo password is printed in the window and saved in `demo.env`. Later starts work offline.
+The first start installs packages, builds the interface and installs PostgreSQL 16 into the project folder and downloads the models (about 2.3 GB besides the packages), then serves http://127.0.0.1:8000. The demo password is printed in the window and saved in `demo.env`. Later starts work offline.
 
-Optional, more accurate handwriting model (1.3 GB more, used automatically once present):
+Options: `-Port 8080`, `-Https` (TLS 1.3 with a self-signed certificate, so the browser warns once) and `-SentenceBert` (score with the design's Sentence-BERT model instead of the more accurate default).
 
-```powershell
-.\.venv\Scripts\python.exe download_models.py microsoft/trocr-base-handwritten
-```
+PostgreSQL listens on 127.0.0.1:5433 only; its files are in `pgdata/` and its generated password in `db.env`, neither of which is committed. To bring an older SQLite copy across: `cd backend; ..\.venv\Scripts\python.exe migrate_sqlite.py`.
 
 ## Accounts
 
@@ -75,26 +73,9 @@ This processes three three-question papers (A, B, C) into the demo exam. It take
 | student-006_upside-down.png | orientation warning |
 | student-007_two-pages.pdf | two questions, one per page |
 
-## Demonstration walkthrough (about 7 minutes)
+## Presentation
 
-Before the demo: start the app and upload any one paper so the models are loaded. See "Load the demonstration papers" above.
-
-| Step | Do | Shows |
-|---|---|---|
-| 1 | Enter a wrong password, then sign in | US-01 |
-| 2 | **New exam** (title, course, date), then **Edit** its title | US-02 |
-| 3 | Add a 10-mark question with model answer and criteria 4, 3, 2 | US-03, US-04 |
-| 4 | Point at the mismatch warning, change 2 to 3, save | US-05 |
-| 5 | Delete that exam by typing its title | US-02 |
-| 6 | Open **Computing Fundamentals Exam (demo)**: A, B, C are processed | US-10 |
-| 7 | **Upload papers**: `samples/demo` D, E and F together | US-06 |
-| 8 | Watch the status cards; read the three warnings | US-07, US-10 |
-| 9 | **Open review** on B-partial; turn pages (the question follows) | US-08 |
-| 10 | Question 1 of B (a paraphrase) gets 3/10 although about 7 is deserved: show the evidence and say the instructor decides | US-09 |
-| 11 | Edit the text, **Save draft**, **Recalculate**, open **Recommendation history** | US-08, US-09 |
-| 12 | Sign in as `other@scriptmark.test`: no exams are visible | US-01 |
-
-More: `docs/IMPLEMENTATION_REPORT.md` (stories, verification, screenshots), `docs/DEMO_GUIDE.md` and `docs/SCORING.md`.
+`docs/DEMO_GUIDE.md` is a timed script with what to click and say, likely questions and how to test real handwriting. `docs/DESIGN_ALIGNMENT.md` compares the application with the design document.
 
 ## Checks
 
@@ -114,7 +95,7 @@ Browser workflow (server running, Microsoft Edge installed, `pip install playwri
 | Part | Choice |
 |---|---|
 | UI | React, TypeScript, Vite (served by the backend) |
-| API | FastAPI, SQLAlchemy, SQLite |
+| API | FastAPI, SQLAlchemy, PostgreSQL 16 |
 | Jobs | each paper row is a persistent job; one background worker thread |
 | Images | OpenCV quality checks; pypdfium2 for PDF |
 | Recognition | OpenCV line splitting, then TrOCR handwritten (base if downloaded, else small); Windows OCR only if neither is |
@@ -127,11 +108,11 @@ The viewer shows which recogniser and scoring method produced each result. `CONT
 - **Scoring is a first draft.** On a fresh self-written test set its average error was 1.00 mark per answer (similarity baseline 1.90); keyword lists still fool it. See `docs/SCORING.md`.
 
 - **Not tested on real handwriting.** All samples are font-rendered. `evaluation/ocr_check.py` gives 0% CER on three of them, which only shows the pipeline works.
-- On this laptop (CPU) a two-page paper took 51 s including model loading, so the 10 s per page target (NFR-02) is not demonstrated.
+- On this laptop (CPU) reading a page of 3 to 6 lines took 9.5 s typically and 11.9 s at worst, so the 10 s per page target (NFR-02) is not reliably met.
 - Question mapping is by page or instructor-drawn band; there is no automatic layout detection.
 - One upload file is one paper. Several photos of one student's paper must be combined into a PDF.
 - Orientation checks are heuristics.
-- No approval step, correction audit or export (Sprint 2 and 3).
-- Local HTTP only; NFR-06 (HTTPS) needs a reverse proxy before any real deployment.
+- No approval step, audit screen or export (Sprint 2 and 3).
+- Runs on this computer only. HTTPS is optional and self-signed; deployment needs a real certificate.
 - Accounts are created by `seed.py`; no registration or admin role.
 - Deleting an exam hides it and keeps its files; deleting one paper removes its files.

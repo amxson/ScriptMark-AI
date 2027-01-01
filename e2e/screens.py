@@ -40,7 +40,7 @@ def main():
         page.get_by_test_id("question-setup").click()
         page.get_by_test_id("question-prompt").wait_for()
         shot("6-setup")
-        page.get_by_role("link", name="Go to papers").click()
+        page.get_by_role("link", name="Exam Dashboard").click()
         page.get_by_role("link", name="Open review for B-partial").click()
         page.get_by_test_id("transcription").wait_for()
         shot("7-review")

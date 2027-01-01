@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { api, errorText, Submission, UploadReport } from "../api";
+import { api, errorText, paperRef, Submission, UploadReport } from "../api";
 import { ErrorBox, Modal } from "../ui";
 
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -149,7 +149,7 @@ export function ReplaceDialog({ paper, onClose, onReplaced }: { paper: Submissio
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return (
-    <Modal title="Replace scan" onClose={onClose} sub={<>Paper #P-{paper.id} · {paper.label}</>}>
+    <Modal title="Replace scan" onClose={onClose} sub={<>Paper {paperRef(paper.id)} · {paper.label}</>}>
       <form className="modalbody" onSubmit={async (e) => {
         e.preventDefault();
         if (!file) return;

@@ -31,7 +31,11 @@ Question: {id,number,prompt,max_mark,model_answer,criteria:[{id,description,weig
 - PUT /api/answers/{id}/text {text} -> Answer (saves edited_text; ocr_text is never overwritten; score -> "stale")
 - POST /api/answers/{id}/rescore -> Answer
 
-Submission: {id,label,filename,stage,job_state,message,created_at,page_count,
+IDs are UUID strings.
+
+- POST /api/submissions/{id}/replace  multipart `file` -> Submission (swap the scan, same paper)
+
+Submission: {updated_at, id,label,filename,stage,job_state,message,created_at,page_count,
   warnings:[{page,code,message}], needs_mapping:bool,
   scores:{ready:int,total:int,score:float|null,max:float}}
   stage: uploaded|quality_checked|ocr_extracted|ready_for_review

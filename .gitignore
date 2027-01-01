@@ -27,3 +27,4 @@ e2e/screenshots/
 evaluation/features.json
 # local PostgreSQL
 pgdata/
+certs/

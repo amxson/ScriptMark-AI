@@ -134,6 +134,13 @@ def is_sideways(mask: np.ndarray) -> bool:
     return _best_angle(mask.T)[1] > max(_best_angle(mask)[1], 1.0) * 1.6
 
 
+def clean(img: Image.Image) -> Image.Image:
+    """The page as the recogniser reads it: grayscale, lightly denoised, contrast normalised (Figure 4.7)."""
+    gray = cv2.medianBlur(np.array(img.convert("L")), 3)
+    low, high = np.percentile(gray, (0.5, 99))
+    return Image.fromarray(np.clip((gray - low) * 255.0 / max(1, high - low), 0, 255).astype(np.uint8)).convert("RGB")
+
+
 def check_page(img: Image.Image, upside_down=None):
     """Return (warnings, metrics, image). The image is deskewed when the angle is small.
 

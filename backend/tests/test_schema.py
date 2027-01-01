@@ -73,3 +73,34 @@ def test_readings_and_recommendations_are_rows(client):
         assert db.query(OcrResult).filter_by(is_current=True).count() == len(paper["answers"])
         for r in db.query(ScoreRecommendation):
             assert 0 <= r.score <= r.max_mark
+
+
+def test_opening_a_quality_checked_paper_reads_it_at_once(client):
+    from app.db import SessionLocal as _  # noqa: F401
+    from app import db as database
+    from app.models import Submission
+    from app.pipeline import worker
+    exam = make_exam(client)
+    sid = upload(client, exam, ("s1.png", png(page())))["accepted"][0]["id"]
+    with database.SessionLocal() as db:  # checked, but its turn in the queue has not come
+        sub = db.query(Submission).one()
+        worker._quality(db, sub)
+        db.commit()
+    opened = client.get(f"/api/submissions/{sid}").json()
+    assert (opened["stage"], opened["job_state"]) == ("ready_for_review", "idle")
+    assert opened["answers"][0]["ocr_text"]
+
+
+def test_recognition_timeout_is_a_failure_that_can_be_retried(client, monkeypatch):
+    from app.pipeline import ocr, worker
+
+    def slow(_images):
+        raise ocr.OcrTimeout("too slow")
+
+    monkeypatch.setattr(ocr, "recognise", slow)
+    exam = make_exam(client)
+    sid = upload(client, exam, ("s1.png", png(page())))["accepted"][0]["id"]
+    worker.run_pending()
+    paper = client.get(f"/api/submissions/{sid}").json()
+    assert (paper["stage"], paper["job_state"]) == ("quality_checked", "failed")
+    assert "timed out" in paper["message"]

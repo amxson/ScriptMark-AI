@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 def start_server():
     log = open(DATA / "server.log", "a")
-    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)],
+    proc = subprocess.Popen([sys.executable, "serve.py", "--port", str(PORT)],
                             cwd=ROOT / "backend", env=ENV, stdout=log, stderr=log)
     for _ in range(90):
         try:
@@ -80,10 +80,10 @@ def main():
             server.wait()
             server = start_server()
             page.goto(exam_url)
-            expect(row("A-strong")).to_contain_text("Ready for review")
+            expect(row("A-strong")).to_contain_text("Ready for Review")
             step("restart: sign-in, exam and finished paper persisted")
 
-            expect(row("B-partial")).to_contain_text("Done", timeout=400000)
+            expect(row("B-partial")).to_contain_text("Ready for Review", timeout=400000)
             step("restart: interrupted paper resumed and finished")
             expect(row("D-blurred")).to_contain_text("Waiting for you", timeout=200000)
             expect(row("D-blurred")).to_contain_text("Page 2")
@@ -93,10 +93,10 @@ def main():
             step("failure shown, counted as needing attention")
             hidden.rename(broken)
             page.get_by_role("button", name="Retry C-weak").click()
-            expect(row("C-weak")).to_contain_text("Done", timeout=300000)
+            expect(row("C-weak")).to_contain_text("Ready for Review", timeout=300000)
             step("retry recovers the failed paper")
             page.get_by_role("button", name="Process D-blurred-page2 anyway").click()
-            expect(row("D-blurred")).to_contain_text("Done", timeout=300000)
+            expect(row("D-blurred")).to_contain_text("Ready for Review", timeout=300000)
             expect(page.get_by_test_id("count-ready")).to_contain_text("4")
             step("override processes the warned paper; 4 ready for review")
             browser.close()

@@ -90,6 +90,16 @@ def _ocr_image(page) -> Image.Image:
         return img.convert("RGB")
 
 
+def _prepare(page) -> Image.Image:
+    """Clean the (straightened) page for recognition and keep that copy."""
+    image = quality.clean(_ocr_image(page))
+    path = database.DATA_DIR / page.image_path
+    cleaned = path.with_name(f"{path.stem}-processed.png")
+    image.save(cleaned)
+    page.processed_path = cleaned.relative_to(database.DATA_DIR).as_posix()
+    return image
+
+
 def _quality(db, sub):
     found = []
     for page in sub.pages:
@@ -123,7 +133,7 @@ def _extract(db, sub):
     if not sub.answers:
         sub.job_state, sub.message = "blocked", "Assign each question to a page or region to continue."
         return False
-    images = {p.number: _ocr_image(p) for p in sub.pages}
+    images = {p.number: _prepare(p) for p in sub.pages}
     for answer in sub.answers:
         if answer.ocr_text is not None:
             continue  # unchanged region: keep its text and the instructor's corrections
@@ -172,6 +182,8 @@ def process(submission_id: uuid.UUID):
                     if isinstance(error, (StaleDataError, IntegrityError)) and attempts < 3:
                         sub.job_state = "queued"  # a question was removed mid-run: redo with what remains
                     else:
+                        if isinstance(error, ocr.OcrTimeout):
+                            failure = "Handwriting recognition timed out. Retry to run it again."
                         sub.job_state, sub.message = "failed", failure
                     db.commit()
                 return
@@ -193,6 +205,15 @@ def claim() -> uuid.UUID | None:
                          .values(job_state="running", attempts=Submission.attempts + 1))
         db.commit()
         return row[0] if res.rowcount == 1 else None
+
+
+def claim_one(submission_id: uuid.UUID) -> bool:
+    """Take this particular queued paper, unless the background worker already has it."""
+    with database.SessionLocal() as db:
+        res = db.execute(update(Submission).where(Submission.id == submission_id, Submission.job_state == "queued")
+                         .values(job_state="running", attempts=Submission.attempts + 1))
+        db.commit()
+        return res.rowcount == 1
 
 
 def reset_interrupted():

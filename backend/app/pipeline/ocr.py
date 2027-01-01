@@ -5,6 +5,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import cv2
@@ -30,6 +31,7 @@ TROCR_MODEL = os.environ.get("SCRIPTMARK_OCR_MODEL") or (
     else "microsoft/trocr-small-handwritten")
 WINDOWS_MODEL = "Windows.Media.Ocr (built-in)"
 BATCH = 4
+TIMEOUT = float(os.environ.get("SCRIPTMARK_OCR_TIMEOUT", "180"))  # seconds for one answer
 _lock = threading.RLock()
 _model = None
 COMMON = frozenset("the a an is are was of to in and it that by for on as be with this from or which not can has have "
@@ -152,15 +154,22 @@ def _load():
     return _model
 
 
+class OcrTimeout(RuntimeError):
+    pass
+
+
 def read_lines(crops: list[Image.Image]) -> list[tuple[str, float]]:
     """(text, confidence) per line. Confidence = geometric mean token probability."""
     if not crops:
         return []
     import torch
     out = []
+    deadline = time.monotonic() + TIMEOUT
     with _lock:
         processor, model = _load()
         for i in range(0, len(crops), BATCH):
+            if time.monotonic() > deadline:  # checked between groups of lines
+                raise OcrTimeout(f"Recognition took longer than {TIMEOUT:g} seconds.")
             pixels = processor(images=crops[i:i + BATCH], return_tensors="pt").pixel_values
             with torch.inference_mode():
                 res = model.generate(pixels, num_beams=1, do_sample=False, max_new_tokens=64,

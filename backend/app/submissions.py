@@ -186,7 +186,12 @@ def list_submissions(exam_id: uuid.UUID, user: User = Depends(current_user), db:
 
 @router.get("/submissions/{submission_id}")
 def get_submission(submission_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return detail_json(owned_submission(submission_id, user, db), db)
+    sub = owned_submission(submission_id, user, db)
+    # As in the design's sequence diagram: saved text is used if there is any; otherwise, once the quality
+    # check has passed, opening the paper reads it there and then instead of waiting for its turn.
+    if sub.stage == "quality_checked" and sub.job_state == "queued" and worker.claim_one(sub.id):
+        worker.process(sub.id)
+    return detail_json(sub, db)
 
 
 @router.get("/pages/{page_id}/image")

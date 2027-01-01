@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
-import { Answer, api, errorText, isActive, mark, Submission, SubmissionDetail } from "../api";
+import { Answer, api, errorText, isActive, mark, paperRef, Submission, SubmissionDetail } from "../api";
 import { ErrorBox, Loading, PageHeader, rememberExam, useLoad, usePoll, useUnsavedGuard } from "../ui";
 
 /** Sidebar entry point: open the first paper of the exam that can be reviewed. */
@@ -41,7 +41,7 @@ function Viewer({ data, error, reload, replace }: {
   const exam = useLoad(() => api<{ title: string; course: string }>(`/exams/${data.exam_id}`), `exam${data.exam_id}`).data;
   const answers = [...data.answers].sort((a, b) => a.question_number - b.question_number);
   const answer = answers.find((a) => String(a.question_id) === params.get("q")) ?? answers[0];
-  const [pageChoice, setPage] = useState<{ answer?: number; page: number }>();
+  const [pageChoice, setPage] = useState<{ answer?: string; page: number }>();
   const [zoom, setZoom] = useState(100);
   const firstPage = answer?.regions[0]?.page ?? 1;
   const pageNo = pageChoice && pageChoice.answer === answer?.id ? pageChoice.page : firstPage;
@@ -79,7 +79,7 @@ function Viewer({ data, error, reload, replace }: {
 
   const [working, setWorking] = useState<"" | "save" | "score">("");
   const [actionError, setActionError] = useState("");
-  const [savedId, setSavedId] = useState<number>();
+  const [savedId, setSavedId] = useState<string>();
   const run = async (kind: "save" | "score", fn: () => Promise<Answer>) => {
     setWorking(kind);
     setActionError("");
@@ -102,7 +102,7 @@ function Viewer({ data, error, reload, replace }: {
   return (
     <>
       <PageHeader
-        title={`Paper #P-${data.id}${answer ? ` · Question ${answer.question_number} (Max: ${mark(answer.max_mark)} marks)` : ""}`}
+        title={`Paper ${paperRef(data.id)}${answer ? ` · Question ${answer.question_number} (Max: ${mark(answer.max_mark)} marks)` : ""}`}
         crumbs={<><Link to="/">Exams</Link> / <Link to={`/exams/${data.exam_id}`}>{exam?.title ?? "Papers"}</Link> / {data.label}</>}
         sub={`${exam ? `${exam.course} · ` : ""}Student: ${data.label}${page ? ` · Page ${page.number} of ${data.pages.length}` : ""}`}>
         {data.previous_id ? <Link className="button" to={`/submissions/${data.previous_id}`} data-testid="prev-paper">← Previous Paper</Link> : <button disabled>← Previous Paper</button>}

@@ -47,6 +47,7 @@ def demo_papers():
     pdf("B-partial.pdf", [page(PARTIAL, "segoepr.ttf", seed=14), page(FK_PARTIAL, seed=15), page(RAM_PARTIAL, seed=16)])
     pdf("C-weak.pdf", [page(WRONG, seed=17), page(FK_WRONG, seed=18), page(RAM_WRONG, seed=19)])
     pdf("D-blurred-page2.pdf", [page(GOOD, seed=20), page(FK, seed=21).filter(ImageFilter.GaussianBlur(7)), page(RAM, seed=22)])
+    pdf("D-rescanned.pdf", [page(GOOD, seed=20), page(FK, seed=21), page(RAM, seed=22)])  # replaces D
     pdf("E-dark-page3.pdf", [page(GOOD, seed=23), page(FK, seed=24), page(RAM, seed=25).point(lambda v: int(v * 0.22))])
     pdf("F-upside-down-page1.pdf", [page(GOOD, seed=26).rotate(180), page(FK, seed=27), page(RAM, seed=28)])
 

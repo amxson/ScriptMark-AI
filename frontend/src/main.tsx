@@ -41,7 +41,7 @@ function Sidebar({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const uploading = search.includes("upload=1");
   const items: [keyof typeof ICONS, string, string, boolean][] = [
     ["exams", "Exams", "/", pathname === "/"],
-    ["dashboard", "Exam Dashboard", exam ? `/exams/${exam}` : "/", /^\/exams\/\d+$/.test(pathname) && !uploading],
+    ["dashboard", "Exam Dashboard", exam ? `/exams/${exam}` : "/", /^\/exams\/[^/]+$/.test(pathname) && !uploading],
     ["setup", "Question & Rubric Setup", exam ? `/exams/${exam}/questions` : "/", pathname.endsWith("/questions")],
     ["upload", "Batch Upload", exam ? `/exams/${exam}?upload=1` : "/", uploading],
     ["review", "Side-by-Side Review", exam ? `/exams/${exam}/review` : "/", /^\/submissions\/|\/review$/.test(pathname)],

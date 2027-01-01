@@ -15,14 +15,14 @@ export default function Mapping() {
 }
 
 interface Band { page: number; top: string; bottom: string; x: number; w: number }
-type Bands = Record<number, Band[]>;
+type Bands = Record<string, Band[]>;
 const pct = (n: number) => String(Math.round(n * 1000) / 10);
 const validBand = (b: Band) => b.top !== "" && b.bottom !== "" && Number(b.top) >= 0 && Number(b.bottom) <= 100 && Number(b.top) < Number(b.bottom);
 
 function Editor({ sub, exam }: { sub: SubmissionDetail; exam: ExamDetail }) {
   const [bands, setBands] = useState<Bands>(() => Object.fromEntries(sub.answers.map((a) => [a.question_id,
     a.regions.map((r) => ({ page: r.page, top: pct(r.y), bottom: pct(r.y + r.h), x: r.x, w: r.w }))])));
-  const [preview, setPreview] = useState<{ question: number; page: number }>({ question: exam.questions[0]?.id, page: 1 });
+  const [preview, setPreview] = useState<{ question: string; page: number }>({ question: exam.questions[0]?.id, page: 1 });
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +32,7 @@ function Editor({ sub, exam }: { sub: SubmissionDetail; exam: ExamDetail }) {
   // Declared after the guard so the guard is released before we leave.
   useEffect(() => { if (done) navigate(`/exams/${sub.exam_id}`); }, [done, navigate, sub.exam_id]);
 
-  const change = (question: number, next: Band[]) => {
+  const change = (question: string, next: Band[]) => {
     setBands({ ...bands, [question]: next.sort((a, b) => a.page - b.page) });
     setDirty(true);
   };
