@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 from fastapi.testclient import TestClient
 
+from app import postgres
 from app.auth import hasher
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
@@ -44,3 +45,11 @@ def alice():
 @pytest.fixture
 def bob():
     return signed_in("b@test.local")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def drop_test_database():
+    yield
+    engine.dispose()
+    with postgres._connect("postgres") as conn:
+        conn.execute(f'DROP DATABASE IF EXISTS "{engine.url.database}" WITH (FORCE)')

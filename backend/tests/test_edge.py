@@ -171,7 +171,7 @@ def test_worker_starts_and_recovers_running_jobs(alice, monkeypatch):
     from app.main import app
     exam, _ = make_exam(alice)
     sid = up(alice, exam).json()["accepted"][0]["id"]
-    assert worker.claim() == sid
+    assert str(worker.claim()) == sid
     started = []
     monkeypatch.setenv("SCRIPTMARK_WORKER", "1")
     monkeypatch.setattr(worker, "start", lambda: started.append(1))

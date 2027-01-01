@@ -17,7 +17,7 @@ from . import db as database
 from .auth import current_user
 from .db import get_db
 from .exams import owned_exam
-from .models import Answer, Exam, Page, Question, Submission, User, now
+from .models import Answer, Exam, Page, Question, Submission, User, audit, now
 from .pipeline import quality, scoring, worker
 
 MAX_BATCH = 50
@@ -33,7 +33,7 @@ async def _lifespan(_app):
 router = APIRouter(prefix="/api", lifespan=_lifespan)
 
 
-def owned_submission(submission_id: int, user: User, db: Session) -> Submission:
+def owned_submission(submission_id: uuid.UUID, user: User, db: Session) -> Submission:
     sub = db.get(Submission, submission_id)
     exam = db.get(Exam, sub.exam_id) if sub else None
     if not exam or exam.deleted_at or exam.owner_id != user.id:
@@ -41,21 +41,12 @@ def owned_submission(submission_id: int, user: User, db: Session) -> Submission:
     return sub
 
 
-def owned_answer(answer_id: int, user: User, db: Session) -> Answer:
+def owned_answer(answer_id: uuid.UUID, user: User, db: Session) -> Answer:
     answer = db.get(Answer, answer_id)
     if not answer:
         raise HTTPException(404, "Answer not found.")
     owned_submission(answer.submission_id, user, db)
     return answer
-
-
-def page_texts(a: Answer) -> list[dict]:
-    if a.page_texts:
-        return a.page_texts
-    pages = sorted({r["page"] for r in a.regions})
-    if a.ocr_text is None or len(pages) != 1:  # read before per-page text existed: cannot be split
-        return []
-    return [{"page": pages[0], "ocr": a.ocr_text, "edited": a.edited_text, "confidence": a.ocr_confidence}]
 
 
 def history_json(a: Answer, q: Question):
@@ -74,7 +65,7 @@ def history_json(a: Answer, q: Question):
 
 def answer_json(a: Answer, q: Question):
     return {
-        "page_texts": page_texts(a), "history": history_json(a, q),
+        "page_texts": a.page_texts, "history": history_json(a, q),
         "id": a.id, "question_id": a.question_id, "question_number": q.number, "prompt": q.prompt,
         "max_mark": q.max_mark, "regions": a.regions, "ocr_text": a.ocr_text, "edited_text": a.edited_text,
         "ocr_confidence": a.ocr_confidence, "ocr_model": a.ocr_model, "score_status": a.score_status,
@@ -101,7 +92,7 @@ def submission_json(sub: Submission, exam: Exam):
 def detail_json(sub: Submission, db: Session):
     db.refresh(sub)
     exam = db.get(Exam, sub.exam_id)
-    ids = [i for (i,) in db.query(Submission.id).filter_by(exam_id=exam.id).order_by(Submission.id)]
+    ids = [i for (i,) in db.query(Submission.id).filter_by(exam_id=exam.id).order_by(Submission.created_at, Submission.id)]
     at = ids.index(sub.id)
     questions = {q.id: q for q in exam.questions}
     answers = sorted((a for a in sub.answers if a.question_id in questions),
@@ -115,7 +106,7 @@ def detail_json(sub: Submission, db: Session):
     }
 
 
-def _write_files(exam_id: int, data: bytes, images) -> tuple[Path, str, list[Page]]:
+def _write_files(exam_id: uuid.UUID, data: bytes, images) -> tuple[Path, str, list[Page]]:
     """Save the original and its page images in a new folder. Returns (folder, original path, pages)."""
     folder = PurePosixPath("uploads") / str(exam_id) / uuid.uuid4().hex
     target = database.DATA_DIR / folder
@@ -151,7 +142,7 @@ def _store(db: Session, exam: Exam, filename: str, data: bytes, key: str) -> Sub
 
 
 @router.post("/exams/{exam_id}/submissions")
-def upload(exam_id: int, files: list[UploadFile] = File(...), user: User = Depends(current_user),
+def upload(exam_id: uuid.UUID, files: list[UploadFile] = File(...), user: User = Depends(current_user),
            db: Session = Depends(get_db)):
     exam = owned_exam(exam_id, user, db)
     if len(files) > MAX_BATCH:
@@ -165,7 +156,10 @@ def upload(exam_id: int, files: list[UploadFile] = File(...), user: User = Depen
             duplicates.append({"filename": name})
             continue
         try:
-            accepted.append(_store(db, exam, name, data, key))
+            stored = _store(db, exam, name, data, key)
+            accepted.append(stored)
+            audit(db, user, "submission_paper", stored.id, "CREATE")
+            db.commit()
         except quality.BadFile as exc:
             rejected.append({"filename": name, "reason": str(exc)})
         except IntegrityError:
@@ -179,9 +173,9 @@ def upload(exam_id: int, files: list[UploadFile] = File(...), user: User = Depen
 
 
 @router.get("/exams/{exam_id}/submissions")
-def list_submissions(exam_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def list_submissions(exam_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     exam = owned_exam(exam_id, user, db)
-    subs = db.query(Submission).filter_by(exam_id=exam_id).order_by(Submission.id).all()
+    subs = db.query(Submission).filter_by(exam_id=exam_id).order_by(Submission.created_at, Submission.id).all()
     return {"items": [submission_json(s, exam) for s in subs], "counts": {
         "total": len(subs),
         "ready": sum(s.stage == "ready_for_review" and s.job_state == "idle" for s in subs),
@@ -191,12 +185,12 @@ def list_submissions(exam_id: int, user: User = Depends(current_user), db: Sessi
 
 
 @router.get("/submissions/{submission_id}")
-def get_submission(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def get_submission(submission_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     return detail_json(owned_submission(submission_id, user, db), db)
 
 
 @router.get("/pages/{page_id}/image")
-def page_image(page_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def page_image(page_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     page = db.get(Page, page_id)
     if not page:
         raise HTTPException(404, "Page not found.")
@@ -216,7 +210,7 @@ class Region(BaseModel):
 
 
 class MappedAnswer(BaseModel):
-    question_id: int
+    question_id: uuid.UUID
     regions: list[Region] = Field(min_length=1, max_length=20)
 
 
@@ -242,7 +236,7 @@ def _queue(db: Session, sub: Submission):
 
 
 @router.put("/submissions/{submission_id}/mapping")
-def set_mapping(submission_id: int, body: Mapping, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def set_mapping(submission_id: uuid.UUID, body: Mapping, user: User = Depends(current_user), db: Session = Depends(get_db)):
     sub = owned_submission(submission_id, user, db)
     _idle_only(sub)
     exam = db.get(Exam, sub.exam_id)
@@ -251,6 +245,7 @@ def set_mapping(submission_id: int, body: Mapping, user: User = Depends(current_
     if len({a.question_id for a in body.answers}) != len(body.answers):
         raise HTTPException(400, "Each question can be mapped only once.")
     existing = {a.question_id: a for a in sub.answers}
+    sub.mapping_version += 1
     answers = []
     for item in body.answers:
         if item.question_id not in question_ids:
@@ -259,15 +254,21 @@ def set_mapping(submission_id: int, body: Mapping, user: User = Depends(current_
         for r in regions:
             if r["page"] not in pages or r["x"] + r["w"] > 1.001 or r["y"] + r["h"] > 1.001:
                 raise HTTPException(400, "A region is outside the paper.")
-        answer = existing.get(item.question_id) or Answer(question_id=item.question_id)
-        if answer.regions != regions:
+        answer = existing.get(item.question_id)
+        if answer is None:
+            answer = Answer(question_id=item.question_id, regions=regions)
+        elif answer.regions != regions:
             # Text and score belonged to a different part of the page.
-            answer.edited_text = answer.ocr_text = answer.ocr_confidence = answer.score = None
-            answer.score_status, answer.score_message, answer.evidence = "pending", "", []
             answer.page_texts = []
-        answer.regions = regions
+            answer.score_status, answer.score_message = "pending", ""
+            answer.regions = regions
         answers.append(answer)
+    # Readings of questions that are no longer mapped stop being current.
+    for question_id, answer in existing.items():
+        if question_id not in {a.question_id for a in answers}:
+            answer.page_texts = []
     sub.answers = answers
+    audit(db, user, "submission_paper", sub.id, "UPDATE")
     if sub.stage != "uploaded":
         sub.stage = "quality_checked"
     _queue(db, sub)
@@ -275,7 +276,7 @@ def set_mapping(submission_id: int, body: Mapping, user: User = Depends(current_
 
 
 @router.post("/submissions/{submission_id}/retry")
-def retry(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def retry(submission_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     sub = owned_submission(submission_id, user, db)
     _idle_only(sub)
     if sub.job_state == "idle" and sub.stage == "ready_for_review":
@@ -287,7 +288,7 @@ def retry(submission_id: int, user: User = Depends(current_user), db: Session = 
 
 
 @router.post("/submissions/{submission_id}/replace")
-def replace_scan(submission_id: int, file: UploadFile = File(...), user: User = Depends(current_user),
+def replace_scan(submission_id: uuid.UUID, file: UploadFile = File(...), user: User = Depends(current_user),
                  db: Session = Depends(get_db)):
     """Swap the scan of an existing paper, so a rescan never becomes a second submission."""
     sub = owned_submission(submission_id, user, db)
@@ -313,7 +314,9 @@ def replace_scan(submission_id: int, file: UploadFile = File(...), user: User = 
             .update({"job_state": "queued", "updated_at": now()}, synchronize_session=False)
         if not claimed:
             raise HTTPException(409, "This paper is being processed. Try again in a moment.")
-        sub.answers = []
+        sub.answers, sub.recommendations = [], []
+        sub.source_version += 1
+        audit(db, user, "submission_paper", sub.id, "UPDATE")
         db.flush()  # old answers must be gone before new ones use the same questions
         sub.pages = pages
         sub.answers = worker.default_mapping(exam, [p.number for p in pages])
@@ -334,12 +337,13 @@ def replace_scan(submission_id: int, file: UploadFile = File(...), user: User = 
 
 
 @router.post("/submissions/{submission_id}/process-anyway")
-def process_anyway(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def process_anyway(submission_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     sub = owned_submission(submission_id, user, db)
     _idle_only(sub)
     if not any(p.warnings for p in sub.pages):
         raise HTTPException(409, "This paper has no quality warnings to override.")
     sub.ignore_quality = True
+    audit(db, user, "submission_paper", sub.id, "UPDATE")
     if sub.job_state == "blocked":
         _queue(db, sub)
     else:
@@ -348,10 +352,11 @@ def process_anyway(submission_id: int, user: User = Depends(current_user), db: S
 
 
 @router.delete("/submissions/{submission_id}")
-def delete_submission(submission_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_submission(submission_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     sub = owned_submission(submission_id, user, db)
     _idle_only(sub)
     folder = (database.DATA_DIR / sub.file_path).parent
+    audit(db, user, "submission_paper", sub.id, "DELETE")
     db.delete(sub)
     db.commit()
     shutil.rmtree(folder, ignore_errors=True)
@@ -364,10 +369,10 @@ class TextIn(BaseModel):
 
 
 @router.put("/answers/{answer_id}/text")
-def save_text(answer_id: int, body: TextIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def save_text(answer_id: uuid.UUID, body: TextIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     answer = owned_answer(answer_id, user, db)
     _idle_only(db.get(Submission, answer.submission_id))
-    pages = [dict(p) for p in page_texts(answer)]
+    pages = [dict(p) for p in answer.page_texts]
     if body.page is None and len(pages) > 1:
         raise HTTPException(400, "Say which page this text belongs to.")
     if pages:
@@ -376,23 +381,22 @@ def save_text(answer_id: int, body: TextIn, user: User = Depends(current_user), 
             raise HTTPException(400, "This question has no text on that page.")
         entry["edited"] = body.text
         answer.page_texts = pages
-        parts = [p["ocr"] if p["edited"] is None else p["edited"] for p in pages]
-        answer.edited_text = "\n".join(t for t in parts if t)
-    else:
-        answer.edited_text = body.text
-    answer.score_status = "stale"
-    answer.score_message = "The text was edited. Rescore to update the recommendation."
+    else:  # typed by hand where nothing was read
+        answer.page_texts = [{"page": min(r["page"] for r in answer.regions), "ocr": "", "edited": body.text}]
+    answer.mark_stale("The text was edited. Rescore to update the recommendation.")
+    audit(db, user, "answer", answer.id, "REVIEW")
     db.commit()
     return answer_json(answer, db.get(Question, answer.question_id))
 
 
 @router.post("/answers/{answer_id}/rescore")
-def rescore(answer_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def rescore(answer_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     answer = owned_answer(answer_id, user, db)
     sub = db.get(Submission, answer.submission_id)
     _idle_only(sub)
     if answer.ocr_text is None and answer.edited_text is None:
         raise HTTPException(409, "Text has not been extracted yet.")
     worker.apply_score(db, answer)
+    audit(db, user, "answer", answer.id, "REVIEW")
     db.commit()
     return answer_json(answer, db.get(Question, answer.question_id))

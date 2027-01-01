@@ -3,8 +3,6 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from app import db as database
 from app.models import Submission, User
@@ -19,10 +17,7 @@ H = {"X-Requested-With": "scriptmark"}
 def client(tmp_path, monkeypatch):
     from app.auth import hasher
     from app.main import app
-    engine = create_engine(f"sqlite:///{(tmp_path / 't.db').as_posix()}", connect_args={"check_same_thread": False})
-    database.Base.metadata.create_all(engine)
-    make = sessionmaker(bind=engine, expire_on_commit=False)
-    monkeypatch.setattr(database, "SessionLocal", make)
+    make = database.SessionLocal  # the suite's PostgreSQL database, emptied before each test
     monkeypatch.setattr(database, "DATA_DIR", tmp_path)
     monkeypatch.setenv("SCRIPTMARK_WORKER", "0")
     monkeypatch.setenv("SCRIPTMARK_SCORER", "lexical")
@@ -118,6 +113,6 @@ def test_mapping_and_failure_retry(client, monkeypatch):
 def test_interrupted_jobs_are_requeued(client):
     exam = make_exam(client)
     sub = upload(client, exam, ("s1.png", png(page())))["accepted"][0]
-    assert worker.claim() == sub["id"] and worker.claim() is None
+    assert str(worker.claim()) == sub["id"] and worker.claim() is None
     worker.reset_interrupted()
-    assert worker.claim() == sub["id"]
+    assert str(worker.claim()) == sub["id"]

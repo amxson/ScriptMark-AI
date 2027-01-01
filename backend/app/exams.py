@@ -1,4 +1,5 @@
 """US-02 to US-05: exams, questions, model answers, weighted rubrics."""
+import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,12 +8,12 @@ from sqlalchemy.orm import Session
 
 from .auth import current_user
 from .db import get_db
-from .models import Answer, Exam, Question, RubricCriterion, Submission, User, now
+from .models import Answer, Exam, Question, RubricCriterion, Submission, User, audit, now
 
 router = APIRouter(prefix="/api")
 
 
-def owned_exam(exam_id: int, user: User, db: Session) -> Exam:
+def owned_exam(exam_id: uuid.UUID, user: User, db: Session) -> Exam:
     exam = db.get(Exam, exam_id)
     # Same answer for "missing" and "not yours", so ids cannot be probed.
     if not exam or exam.deleted_at or exam.owner_id != user.id:
@@ -20,7 +21,7 @@ def owned_exam(exam_id: int, user: User, db: Session) -> Exam:
     return exam
 
 
-def owned_question(question_id: int, user: User, db: Session) -> Question:
+def owned_question(question_id: uuid.UUID, user: User, db: Session) -> Question:
     q = db.get(Question, question_id)
     if not q:
         raise HTTPException(404, "Question not found.")
@@ -103,30 +104,34 @@ def create_exam(body: ExamIn, user: User = Depends(current_user), db: Session = 
     _unique_title(db, user, body)
     exam = Exam(owner_id=user.id, **body.model_dump())
     db.add(exam)
+    db.flush()
+    audit(db, user, "exam", exam.id, "CREATE")
     db.commit()
     return exam_json(exam, detail=True)
 
 
 @router.get("/exams/{exam_id}")
-def get_exam(exam_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def get_exam(exam_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     return exam_json(owned_exam(exam_id, user, db), detail=True)
 
 
 @router.put("/exams/{exam_id}")
-def update_exam(exam_id: int, body: ExamIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def update_exam(exam_id: uuid.UUID, body: ExamIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     exam = owned_exam(exam_id, user, db)
     _unique_title(db, user, body, exam_id)
     exam.title, exam.course, exam.exam_date = body.title, body.course, body.exam_date
+    audit(db, user, "exam", exam.id, "UPDATE")
     db.commit()
     return exam_json(exam, detail=True)
 
 
 @router.delete("/exams/{exam_id}")
-def delete_exam(exam_id: int, confirm_title: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_exam(exam_id: uuid.UUID, confirm_title: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
     exam = owned_exam(exam_id, user, db)
     if confirm_title != exam.title:
         raise HTTPException(400, "Type the exam title exactly to confirm deletion.")
     exam.deleted_at = now()  # soft delete: original scans are preserved
+    audit(db, user, "exam", exam.id, "DELETE")
     db.commit()
     return {"ok": True}
 
@@ -167,38 +172,46 @@ def _apply(db: Session, q: Question, body: QuestionIn):
             raise HTTPException(409, f"Question {body.number} already exists in this exam.")
     q.number, q.prompt, q.max_mark = body.number, body.prompt, body.max_mark
     q.model_answer = body.model_answer.strip()
-    q.criteria = [RubricCriterion(description=c.description, weight=c.weight) for c in body.criteria]
+    version = max((c.version for c in q.criteria), default=0) + 1
+    q.criteria = [RubricCriterion(description=c.description, weight=c.weight, position=i, version=version)
+                  for i, c in enumerate(body.criteria)]
 
 
 def _mark_stale(db: Session, question_id: int):
     """Scoring inputs changed: an existing recommendation no longer applies."""
-    db.query(Answer).filter(Answer.question_id == question_id, Answer.score_status.in_(["ready", "unavailable"])) \
-        .update({"score_status": "stale"}, synchronize_session=False)
+    for answer in db.query(Answer).filter(Answer.question_id == question_id,
+                                          Answer.score_status.in_(["ready", "unavailable"])):
+        answer.mark_stale()
 
 
 @router.post("/exams/{exam_id}/questions", status_code=201)
-def add_question(exam_id: int, body: QuestionIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def add_question(exam_id: uuid.UUID, body: QuestionIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     owned_exam(exam_id, user, db)
     q = Question(exam_id=exam_id)
     _apply(db, q, body)
     db.add(q)
+    db.flush()
+    audit(db, user, "question", q.id, "CREATE")
     db.commit()
     return question_json(q)
 
 
 @router.put("/questions/{question_id}")
-def update_question(question_id: int, body: QuestionIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def update_question(question_id: uuid.UUID, body: QuestionIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     q = owned_question(question_id, user, db)
     _apply(db, q, body)
     _mark_stale(db, q.id)
+    audit(db, user, "question", q.id, "UPDATE")
     db.commit()
     return question_json(q)
 
 
 @router.delete("/questions/{question_id}")
-def delete_question(question_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_question(question_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
     q = owned_question(question_id, user, db)
     db.query(Answer).filter_by(question_id=q.id).delete()
+    db.info.setdefault("exams", set()).add(q.exam_id)
+    audit(db, user, "question", q.id, "DELETE")
     db.delete(q)
     db.commit()
     return {"ok": True}

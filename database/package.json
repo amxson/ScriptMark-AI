@@ -1,0 +1,8 @@
+{
+  "name": "scriptmark-database",
+  "private": true,
+  "description": "PostgreSQL 16 server binaries for the local demonstration",
+  "dependencies": {
+    "@embedded-postgres/windows-x64": "16.16.0-beta.19"
+  }
+}

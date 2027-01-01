@@ -2,13 +2,15 @@
 import logging
 import threading
 import time
+import uuid
 
 from PIL import Image
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from .. import db as database
-from ..models import Answer, Exam, ScoreRecord, Submission, now
+from ..models import Answer, Exam, ScoreRecommendation, Submission, now
 from . import ocr, quality, scoring
 
 log = logging.getLogger("scriptmark.worker")
@@ -48,7 +50,8 @@ def apply_score(db, answer: Answer):
     if result["score_status"] in ("ready", "stale") and result["score"] is not None:
         _remember(db, answer, question, text or "", result)
     for key, value in result.items():
-        setattr(answer, key, value)
+        if key not in ("score", "evidence"):  # those are kept in score_recommendations
+            setattr(answer, key, value)
     answer.score_inputs_hash = used
     answer.score_model = scoring.model_name() if ready else ""
 
@@ -60,13 +63,18 @@ def _page_image(page) -> Image.Image:
 
 def _remember(db, answer, question, text, result):
     """Keep the recommendation in the history, unless it repeats the latest one exactly."""
-    record = ScoreRecord(score=result["score"], max_mark=question.max_mark, evidence=result["evidence"],
+    record = ScoreRecommendation(question_id=question.id, score=result["score"], max_mark=question.max_mark,
+                         evidence=result["evidence"], explanation=result.get("score_message", ""), is_stale=False,
                          text_hash=scoring.text_hash(text), setup_hash=scoring.setup_hash(question),
                          model=scoring.model_name())
     last = answer.history[-1] if answer.history else None
     if last and all(getattr(last, k) == getattr(record, k) for k in ("score", "text_hash", "setup_hash", "model")):
+        last.is_stale = result["score_status"] != "ready"
         return
-    answer.history.append(record)
+    for older in answer.history:
+        older.is_stale = True
+    record.is_stale = result["score_status"] != "ready"
+    answer.paper.recommendations.append(record)
 
 
 def _straightened(page):
@@ -89,7 +97,10 @@ def _quality(db, sub):
         warnings, metrics, image = quality.check_page(_page_image(page), upside_down=_safe_upside_down)
         if metrics["skew"]:
             image.save(_straightened(page))
+            page.processed_path = _straightened(page).relative_to(database.DATA_DIR).as_posix()
         page.warnings, page.metrics = warnings, metrics
+        page.blur_score, page.skew_angle = metrics["blur"], metrics["skew"]
+        page.darkness_ratio = round(1 - metrics["brightness"] / 255, 4)
         found += [f"Page {page.number}: {w['message']}" for w in warnings]
     if found and not sub.ignore_quality:
         sub.job_state, sub.message = "blocked", "Check the page quality warnings."
@@ -120,14 +131,9 @@ def _extract(db, sub):
         for number in sorted({r["page"] for r in answer.regions}):
             regions = [ocr.crop_region(images[number], r) for r in answer.regions if r["page"] == number]
             text, confidence = ocr.recognise(regions)
-            pages.append({"page": number, "ocr": text, "edited": None, "confidence": confidence})
-        read = [p for p in pages if p["ocr"]]
-        sure = [p for p in read if p["confidence"] is not None]
-        answer.page_texts, answer.edited_text = pages, None
-        answer.ocr_text, answer.ocr_model = "\n".join(p["ocr"] for p in read), ocr.model_name()
-        answer.ocr_confidence = round(sum(p["confidence"] * len(p["ocr"]) for p in sure)
-                                      / sum(len(p["ocr"]) for p in sure), 4) if sure else None
-        answer.score_status, answer.score, answer.evidence, answer.score_message = "pending", None, [], ""
+            pages.append({"page": number, "ocr": text, "edited": None, "confidence": confidence, "model": ocr.model_name()})
+        answer.page_texts = pages
+        answer.score_status, answer.score_message = "pending", ""
     sub.stage = "ocr_extracted"
     return True
 
@@ -147,7 +153,7 @@ STEPS = {
 }
 
 
-def process(submission_id: int):
+def process(submission_id: uuid.UUID):
     """Run a claimed job from its last good stage, committing after each step."""
     with database.SessionLocal() as db:
         sub = db.get(Submission, submission_id)
@@ -163,7 +169,7 @@ def process(submission_id: int):
                 log.exception("submission %s failed", submission_id)
                 sub = db.get(Submission, submission_id)
                 if sub:
-                    if isinstance(error, StaleDataError) and attempts < 3:
+                    if isinstance(error, (StaleDataError, IntegrityError)) and attempts < 3:
                         sub.job_state = "queued"  # a question was removed mid-run: redo with what remains
                     else:
                         sub.job_state, sub.message = "failed", failure
@@ -176,7 +182,7 @@ def process(submission_id: int):
             db.commit()
 
 
-def claim() -> int | None:
+def claim() -> uuid.UUID | None:
     with database.SessionLocal() as db:
         row = db.query(Submission.id).join(Exam, Exam.id == Submission.exam_id) \
             .filter(Submission.job_state == "queued", Exam.deleted_at.is_(None)) \
