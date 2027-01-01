@@ -8,7 +8,7 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
-MAX_PDF_PAGES = 20
+MAX_PDF_PAGES = 25
 MAX_PIXELS = 40_000_000
 MAX_SIDE = 2500
 

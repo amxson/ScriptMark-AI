@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBlocker } from "react-router-dom";
 import { errorText } from "./api";
 
@@ -54,12 +54,20 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
   );
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, sub, onClose, children }: { title: string; sub?: ReactNode; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (ref.current && !ref.current.open) ref.current.showModal(); }, []);
+  // A layout effect, so close() runs while the dialog is still in the page and focus goes back to the opener.
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    if (!dialog.open) dialog.showModal();
+    return () => dialog.close();
+  }, []);
   return (
     <dialog ref={ref} aria-label={title} onCancel={(e) => { e.preventDefault(); onClose(); }}>
-      <h2>{title}</h2>
+      <div className="modalhead">
+        <div><h2>{title}</h2>{sub && <p>{sub}</p>}</div>
+        <button type="button" className="icon" aria-label="Close dialog" onClick={onClose}>✕</button>
+      </div>
       {children}
     </dialog>
   );
@@ -73,7 +81,7 @@ export function ConfirmDialog({ title, children, confirmLabel, disabled, onConfi
   const [error, setError] = useState("");
   return (
     <Modal title={title} onClose={onClose}>
-      <form onSubmit={async (e) => {
+      <form className="modalbody" onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
         setError("");
@@ -104,4 +112,34 @@ export function useUnsavedGuard(dirty: boolean) {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
+}
+
+/** Which exam the sidebar links point at. */
+const EXAM_KEY = "sm-exam";
+export const currentExam = () => sessionStorage.getItem(EXAM_KEY);
+export function rememberExam(id: string | number | null) {
+  if (id === null) sessionStorage.removeItem(EXAM_KEY);
+  else sessionStorage.setItem(EXAM_KEY, String(id));
+  window.dispatchEvent(new Event("exam-context"));
+}
+
+export function PageHeader({ title, sub, crumbs, children }: { title: ReactNode; sub?: ReactNode; crumbs?: ReactNode; children?: ReactNode }) {
+  return (
+    <header className="pagebar">
+      <div>
+        {crumbs && <p className="crumbs">{crumbs}</p>}
+        <h1>{title}</h1>
+        {sub && <p>{sub}</p>}
+      </div>
+      {children && <div className="actions">{children}</div>}
+    </header>
+  );
+}
+
+export function ago(iso: string) {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  const [n, unit] = s < 3600 ? [s / 60, "min"] : s < 86400 ? [s / 3600, "hour"] : [s / 86400, "day"];
+  const whole = Math.floor(n);
+  return `${whole} ${unit}${whole === 1 ? "" : "s"} ago`;
 }

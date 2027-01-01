@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorText, ExamDetail, isActive, mark, Region, SubmissionDetail } from "../api";
-import { ErrorBox, Loading, useLoad, useUnsavedGuard } from "../ui";
+import { ErrorBox, Loading, PageHeader, useLoad, useUnsavedGuard } from "../ui";
 
 export default function Mapping() {
   const { submissionId } = useParams();
@@ -9,8 +9,8 @@ export default function Mapping() {
     const sub = await api<SubmissionDetail>(`/submissions/${submissionId}`);
     return { sub, exam: await api<ExamDetail>(`/exams/${sub.exam_id}`) };
   }, `m${submissionId}`);
-  if (error && !data) return <ErrorBox message={error} onRetry={reload} />;
-  if (!data) return <Loading />;
+  if (error && !data) return <div className="content"><ErrorBox message={error} onRetry={reload} /></div>;
+  if (!data) return <div className="content"><Loading /></div>;
   return <Editor key={data.sub.id} sub={data.sub} exam={data.exam} />;
 }
 
@@ -59,15 +59,16 @@ function Editor({ sub, exam }: { sub: SubmissionDetail; exam: ExamDetail }) {
 
   return (
     <>
-      <p className="crumbs"><Link to="/">Exams</Link> / <Link to={`/exams/${sub.exam_id}`}>Papers</Link> / <Link to={`/submissions/${sub.id}`}>{sub.label}</Link> / Mapping</p>
-      <h1>Map questions to pages</h1>
-      <p className="muted">For each question, tick the pages holding the answer. Optionally limit it to a band of the page, measured from the top. Saving runs text extraction again.</p>
+      <PageHeader title="Map questions to pages"
+        crumbs={<><Link to="/">Exams</Link> / <Link to={`/exams/${sub.exam_id}`}>Papers</Link> / <Link to={`/submissions/${sub.id}`}>{sub.label}</Link> / Mapping</>}
+        sub="For each question, tick the pages holding the answer. Optionally limit it to a band of the page, measured from the top. Saving runs text extraction again." />
+      <div className="content">
       {sub.answers.some((a) => a.edited_text !== null) && (
         <div className="alert warn">This paper has saved draft edits. Changing a question's pages or band discards the draft for that question.</div>
       )}
       {isActive(sub) && <div className="alert">This paper is being processed. Saving may be refused until it finishes.</div>}
       {exam.questions.length === 0 && <p className="state">This exam has no questions. <Link to={`/exams/${exam.id}/questions`}>Add questions first.</Link></p>}
-      <div className="split review">
+      <div className="mapgrid">
         <div className="stack">
           {exam.questions.map((q) => (
             <fieldset className="card" key={q.id} onFocus={() => setPreview((p) => ({ question: q.id, page: p.page }))}>
@@ -102,8 +103,8 @@ function Editor({ sub, exam }: { sub: SubmissionDetail; exam: ExamDetail }) {
             </fieldset>
           ))}
         </div>
-        <section className="card preview" aria-label="Page preview">
-          <div className="paneheader">
+        <section className="card pad preview" aria-label="Page preview">
+          <div className="rubrichead">
             <h2>Preview</h2>
             <label>Page
               <select value={preview.page} onChange={(e) => setPreview({ ...preview, page: Number(e.target.value) })}>
@@ -130,6 +131,7 @@ function Editor({ sub, exam }: { sub: SubmissionDetail; exam: ExamDetail }) {
         <button className="primary" disabled={busy || invalid || mapped.length === 0} data-testid="save-mapping" onClick={save}>
           {busy ? "Saving…" : "Save mapping and extract text"}
         </button>
+      </div>
       </div>
     </>
   );

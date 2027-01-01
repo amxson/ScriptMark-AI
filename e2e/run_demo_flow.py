@@ -4,10 +4,13 @@ Needs: a running server (default http://127.0.0.1:8000), `python backend/seed.py
 `python samples/make_samples.py`, and Microsoft Edge (no browser download).
 """
 import re
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
@@ -24,12 +27,38 @@ def step(name):
     print(f"PASS  {name}", flush=True)
 
 
+def count(page, key):
+    return page.get_by_test_id(f"count-{key}").locator("strong")
+
+
+def no_sideways_scroll(page, screen):
+    wide = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    assert wide <= 0, f"{screen}: page is {wide}px wider than the window"
+
+
+def extra_files():
+    """A blank page, a text file and two good scans used only by this test."""
+    folder = Path(tempfile.mkdtemp(prefix="scriptmark-e2e-"))
+    Image.new("RGB", (1240, 1754), "white").save(folder / "blank-page.png")
+    (folder / "grading_notes.txt").write_text("not an answer sheet")
+    shutil.copy(PAPERS / "student-001_q1.png", folder / "copy-one.png")
+    shutil.copy(PAPERS / "student-001_q1.png", folder / "copy-two.png")
+    rescan = Image.open(PAPERS / "student-002_q1.jpg").convert("RGB")
+    rescan.save(folder / "rescan.png")
+    return folder
+
+
 def main():
     SHOTS.mkdir(exist_ok=True)
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="msedge")
         page = browser.new_page(viewport={"width": 1366, "height": 900})
         page.set_default_timeout(20000)
+        errors = []
+        # The signed-out check and the deliberately wrong password answer 401 by design.
+        page.on("console", lambda m: m.type == "error" and "401" not in m.text and errors.append(m.text))
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        extra = extra_files()
         shot = lambda name: page.screenshot(path=SHOTS / f"{name}.png", full_page=True)
 
         page.goto(BASE)
@@ -63,7 +92,7 @@ def main():
             page.get_by_test_id("add-criterion").click()
             page.get_by_test_id("criterion-description").nth(i).fill(text)
             page.get_by_test_id("criterion-weight").nth(i).fill(weight)
-        expect(page.get_by_test_id("rubric-total")).to_contain_text("does not match")
+        expect(page.get_by_test_id("rubric-total")).to_contain_text("Mismatch")
         shot("02-rubric-mismatch")
         step("AT-05 rubric mismatch warning (9 of 10)")
         page.get_by_test_id("criterion-weight").nth(2).fill("3")
@@ -90,7 +119,7 @@ def main():
         expect(page.get_by_test_id("model-answer")).to_contain_text("It identifies records.")
         step("AT-04 model answer edited and kept")
 
-        page.get_by_role("link", name="Go to papers").click()
+        page.get_by_role("link", name="Exam Dashboard").click()
         page.get_by_test_id("upload-papers").click()
         files = ["student-001_q1.png", "student-002_q1.jpg", "student-003_q1.png",
                  "student-004_blurry.png", "student-005_dark.png", "student-006_upside-down.png"]
@@ -101,15 +130,52 @@ def main():
         page.get_by_test_id("upload-close").click()
         step("AT-06 batch upload of 6 files")
 
-        expect(page.get_by_test_id("count-processing")).to_contain_text("0", timeout=600000)
+        expect(count(page, "processing")).to_have_text("0", timeout=600000)
         shot("05-dashboard")
         for name in ("student-004_blurry", "student-005_dark", "student-006_upside-down"):
             row = page.get_by_test_id("submission-row").filter(has_text=name)
             expect(row).to_contain_text("Waiting for you")
             print("      warning:", " ".join(row.locator(".messages").inner_text().split()), flush=True)
         step("AT-07 blurry, dark and upside-down pages flagged")
-        expect(page.get_by_test_id("count-ready")).to_contain_text("3")
+        expect(count(page, "ready")).to_have_text("3")
         step("AT-10 statuses reach their final values")
+
+        page.get_by_test_id("filter-attention").click()
+        expect(page.get_by_test_id("submission-row")).to_have_count(3)
+        page.get_by_test_id("filter-ready").click()
+        expect(page.get_by_test_id("submission-row")).to_have_count(3)
+        page.get_by_test_id("filter-all").click()
+        page.get_by_test_id("search").fill("dark")
+        expect(page.get_by_test_id("submission-row")).to_have_count(1)
+        page.get_by_test_id("search").fill("")
+        step("AT-10 filter chips and search")
+
+        page.get_by_test_id("upload-papers").click()
+        page.get_by_test_id("file-input").set_input_files(
+            [str(extra / f) for f in ("grading_notes.txt", "copy-one.png", "copy-two.png", "blank-page.png")])
+        files_list = page.get_by_test_id("file-list")
+        expect(files_list.locator("li").filter(has_text="grading_notes.txt")).to_contain_text("Excluded")
+        expect(files_list.locator("li").filter(has_text="copy-two.png")).to_contain_text("Duplicate")
+        expect(page.get_by_test_id("upload-summary")).to_contain_text("2 valid")
+        shot("04b-upload-validation")
+        page.get_by_test_id("upload-submit").click()
+        # copy-one has the same bytes as student-001, so the server refuses it as a duplicate
+        expect(page.get_by_test_id("upload-report")).to_contain_text("1 accepted, 1 duplicate, 0 failed")
+        expect(files_list.locator("li").filter(has_text="copy-one.png")).to_contain_text("Duplicate")
+        page.get_by_test_id("upload-close").click()
+        expect(count(page, "processing")).to_have_text("0", timeout=600000)
+        expect(count(page, "total")).to_have_text("7")
+        expect(page.get_by_test_id("submission-row").filter(has_text="blank-page")).to_contain_text("No handwriting")
+        step("AT-06/07 unsupported and duplicate files separated; blank page flagged")
+
+        page.get_by_role("button", name="Replace scan of student-004_blurry").click()
+        page.get_by_test_id("replace-input").set_input_files(str(extra / "rescan.png"))
+        page.get_by_test_id("replace-submit").click()
+        row = page.get_by_test_id("submission-row").filter(has_text="student-004_blurry")
+        expect(row).to_contain_text("Ready for Review", timeout=600000)
+        expect(row).to_contain_text("rescan.png")
+        expect(count(page, "total")).to_have_text("7")
+        step("AT-07 flagged scan replaced without a second submission")
 
         results = {}
         for name in ("student-001_q1", "student-002_q1", "student-003_q1"):
@@ -141,9 +207,36 @@ def main():
         expect(history).to_contain_text("Outdated: answer text changed")
         step("AT-09 earlier recommendation kept and marked outdated")
 
-        page.set_viewport_size({"width": 390, "height": 800})
-        shot("07-review-narrow")
+        review_url = page.url
+        exam_url = BASE + page.get_by_role("link", name="Exam Dashboard").get_attribute("href")
+        for width, height in ((1366, 900), (900, 800), (390, 800)):
+            page.set_viewport_size({"width": width, "height": height})
+            for screen, url in (("exams", BASE), ("dashboard", exam_url), ("upload", exam_url + "?upload=1"),
+                                ("questions", exam_url + "/questions"), ("review", review_url),
+                                ("mapping", review_url.split("?")[0] + "/mapping")):
+                page.goto(url)
+                page.wait_for_load_state("networkidle")
+                no_sideways_scroll(page, f"{screen} at {width}px")
+                if width != 900:
+                    shot(f"layout-{screen}-{width}")
+        page.goto(exam_url)
+        page.get_by_role("button", name="Menu").click()
+        page.get_by_role("link", name="Question & Rubric Setup").click()
+        expect(page.get_by_test_id("question-prompt")).to_be_visible()
+        expect(page.get_by_role("button", name="Menu")).to_have_attribute("aria-expanded", "false")
         page.set_viewport_size({"width": 1366, "height": 900})
+        step("Layouts fit at 1366, 900 and 390 px; narrow menu works")
+
+        page.get_by_role("link", name="Side-by-Side Review").click()
+        expect(page.get_by_test_id("page-image")).to_be_visible()
+        page.get_by_role("link", name="Batch Upload").click()
+        expect(page.get_by_test_id("file-input")).to_be_attached()
+        page.get_by_role("button", name="Close dialog").click()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(page.get_by_role("link", name="Batch Upload")).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(page.get_by_role("link", name="Side-by-Side Review")).to_be_focused()
+        step("Sidebar links open review and upload; focus returns after closing a dialog")
 
         page.goto(BASE)
         page.get_by_role("link", name="Computing Fundamentals Exam (demo)").click()
@@ -153,11 +246,11 @@ def main():
         page.get_by_test_id("upload-submit").click()
         expect(page.get_by_test_id("upload-report")).to_contain_text("2 accepted")
         page.get_by_test_id("upload-close").click()
-        expect(page.get_by_test_id("count-processing")).to_contain_text("0", timeout=600000)
+        expect(count(page, "processing")).to_have_text("0", timeout=600000)
         expect(page.get_by_test_id("submission-row").filter(has_text="D-blurred")).to_contain_text("Page 2")
         step("AT-06/07 PDF batch; warning names the bad page")
         page.get_by_role("button", name="Process D-blurred-page2 anyway").click()
-        expect(page.get_by_test_id("submission-row").filter(has_text="D-blurred")).to_contain_text("Done", timeout=600000)
+        expect(page.get_by_test_id("submission-row").filter(has_text="D-blurred")).to_contain_text("Ready for Review", timeout=600000)
         step("AT-10 instructor override processes the warned paper")
         page.get_by_role("link", name="Open review for B-partial").click()
         expect(page.get_by_test_id("transcription")).to_have_value(re.compile("record"))
@@ -190,6 +283,13 @@ def main():
         page.get_by_test_id("confirm-button").click()
         expect(page.get_by_role("link", name=TITLE)).to_have_count(0)
         step("AT-02 delete needs the typed title")
+        page.get_by_test_id("logout").click()
+        expect(page.get_by_test_id("login-email")).to_be_visible()
+        page.goto(BASE + "/exams/1")
+        expect(page.get_by_test_id("login-email")).to_be_visible()
+        step("AT-01 sign out ends the session")
+        assert not errors, f"console errors: {errors}"
+        step("No console errors")
         browser.close()
 
 

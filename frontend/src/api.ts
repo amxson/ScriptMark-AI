@@ -14,7 +14,7 @@ export interface Submission {
   id: number; label: string; filename: string;
   stage: "uploaded" | "quality_checked" | "ocr_extracted" | "ready_for_review";
   job_state: "queued" | "running" | "idle" | "failed" | "blocked";
-  message: string; created_at: string; page_count: number; warnings: Warning[]; needs_mapping: boolean;
+  message: string; created_at: string; updated_at: string; page_count: number; warnings: Warning[]; needs_mapping: boolean;
   scores: { ready: number; total: number; score: number | null; max: number };
 }
 export interface Region { page: number; x: number; y: number; w: number; h: number }

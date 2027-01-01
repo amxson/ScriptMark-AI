@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, Exam, ExamDetail, errorText, mark } from "../api";
-import { ConfirmDialog, ErrorBox, Loading, Modal, useLoad } from "../ui";
+import { ConfirmDialog, currentExam, ErrorBox, Loading, Modal, PageHeader, rememberExam, useLoad } from "../ui";
 
 export default function ExamList() {
   const { data, error, reload } = useLoad(() => api<Exam[]>("/exams"), "exams");
@@ -10,40 +10,47 @@ export default function ExamList() {
   const [typed, setTyped] = useState("");
   return (
     <>
-      <div className="pagehead">
-        <h1>Exams</h1>
-        <button className="primary" data-testid="new-exam" onClick={() => setEditing("new")}>New exam</button>
+      <PageHeader title="Exams" sub="Choose an exam to open its dashboard, or create a new one.">
+        <button className="primary" data-testid="new-exam" onClick={() => setEditing("new")}>+ New Exam</button>
+      </PageHeader>
+      <div className="content">
+        {error && <ErrorBox message={error} onRetry={reload} />}
+        {!data && !error && <Loading />}
+        {data?.length === 0 && <p className="card state">No exams yet. Create one to add questions and upload papers.</p>}
+        {!!data?.length && (
+          <div className="card tablewrap">
+            <table className="stackable" data-testid="exam-table">
+              <thead><tr><th>Title</th><th>Course</th><th>Date</th><th>Questions</th><th>Total mark</th><th>Papers</th><th>Setup</th><th>Actions</th></tr></thead>
+              <tbody>
+                {data.map((x) => (
+                  <tr key={x.id}>
+                    <td data-label="Title"><Link to={`/exams/${x.id}`}><strong>{x.title}</strong></Link></td>
+                    <td data-label="Course">{x.course}</td>
+                    <td data-label="Date" className="nowrap">{x.exam_date}</td>
+                    <td data-label="Questions">{x.question_count}</td>
+                    <td data-label="Total mark">{mark(x.total_mark)}</td>
+                    <td data-label="Papers">{x.paper_count ?? 0}</td>
+                    <td data-label="Setup"><span className={`pill ${x.status === "ready" ? "ok" : "warn"}`}>{x.status === "ready" ? "Ready" : "Draft"}</span></td>
+                    <td data-label="Actions">
+                      <div className="rowactions">
+                        <button className="sm" aria-label={`Edit ${x.title}`} onClick={() => setEditing(x)}>Edit</button>
+                        <button className="sm danger" aria-label={`Delete ${x.title}`} onClick={() => { setTyped(""); setDeleting(x); }}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
-      {error && <ErrorBox message={error} onRetry={reload} />}
-      {!data && !error && <Loading />}
-      {data?.length === 0 && <p className="state">No exams yet. Create one to add questions and upload papers.</p>}
-      {!!data?.length && (
-        <div className="tablewrap">
-          <table data-testid="exam-table">
-            <thead><tr><th>Title</th><th>Course</th><th>Date</th><th>Questions</th><th>Total mark</th><th>Papers</th><th>Setup</th><th>Actions</th></tr></thead>
-            <tbody>
-              {data.map((x) => (
-                <tr key={x.id}>
-                  <td><Link to={`/exams/${x.id}`}>{x.title}</Link></td>
-                  <td>{x.course}</td><td>{x.exam_date}</td><td>{x.question_count}</td>
-                  <td>{mark(x.total_mark)}</td><td>{x.paper_count ?? 0}</td>
-                  <td><span className={`badge ${x.status === "ready" ? "ok" : "warn"}`}>{x.status === "ready" ? "Ready" : "Draft"}</span></td>
-                  <td className="actions">
-                    <button aria-label={`Edit ${x.title}`} onClick={() => setEditing(x)}>Edit</button>
-                    <button className="danger" aria-label={`Delete ${x.title}`} onClick={() => { setTyped(""); setDeleting(x); }}>Delete</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
       {editing && <ExamForm exam={editing === "new" ? undefined : editing} onClose={() => setEditing(undefined)} onSaved={reload} />}
       {deleting && (
         <ConfirmDialog title="Delete exam" confirmLabel="Delete exam" disabled={typed !== deleting.title}
           onClose={() => setDeleting(undefined)}
           onConfirm={async () => {
             await api(`/exams/${deleting.id}?confirm_title=${encodeURIComponent(deleting.title)}`, "DELETE");
+            if (currentExam() === String(deleting.id)) rememberExam(null);
             await reload();
           }}>
           <p>This removes <strong>{deleting.title}</strong> and its papers from your workspace. Type the exam title to confirm.</p>
@@ -67,7 +74,7 @@ function ExamForm({ exam, onClose, onSaved }: { exam?: Exam; onClose: () => void
   });
   return (
     <Modal title={exam ? "Edit exam" : "New exam"} onClose={onClose}>
-      <form onSubmit={async (e) => {
+      <form className="modalbody" onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
         setError("");

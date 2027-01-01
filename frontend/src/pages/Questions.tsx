@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useParams } from "react-router-dom";
 import { api, errorText, ExamDetail, mark, Question } from "../api";
-import { ConfirmDialog, ErrorBox, Loading, useLoad, useUnsavedGuard } from "../ui";
+import { ConfirmDialog, ErrorBox, Loading, PageHeader, rememberExam, useLoad, useUnsavedGuard } from "../ui";
 
 export default function Questions() {
   const { examId } = useParams();
@@ -10,9 +10,11 @@ export default function Questions() {
   const [selected, setSelected] = useState<number | "new">();
   const [dirty, setDirty] = useState(false);
   useUnsavedGuard(dirty);
+  const loaded = exam?.id;
+  useEffect(() => { if (loaded) rememberExam(loaded); }, [loaded]);
 
-  if (error && !exam) return <ErrorBox message={error} onRetry={reload} />;
-  if (!exam) return <Loading />;
+  if (error && !exam) return <div className="content"><ErrorBox message={error} onRetry={reload} /></div>;
+  if (!exam) return <div className="content"><Loading /></div>;
 
   const current = selected ?? exam.questions[0]?.id ?? "new";
   const question = exam.questions.find((q) => q.id === current);
@@ -23,36 +25,45 @@ export default function Questions() {
     setSelected(s);
   };
 
+  const parts = exam.questions.map((q) => `Q${q.number}: ${mark(q.max_mark)}`).join(" + ");
   return (
     <>
-      <p className="crumbs"><Link to="/">Exams</Link> / <Link to={`/exams/${examId}`}>{exam.title}</Link> / Questions</p>
-      <div className="pagehead">
-        <div>
-          <h1>Questions and rubrics</h1>
-          <p className="muted" data-testid="exam-total">
-            Exam total: {mark(exam.total_mark)} marks ·{" "}
-            <span className={`badge ${exam.status === "ready" ? "ok" : "warn"}`}>{exam.status === "ready" ? "Ready" : "Draft"}</span>
-          </p>
+      <PageHeader title={`Question & Weighted Rubric Setup — ${exam.course}`}
+        crumbs={<><Link to="/">Exams</Link> / <Link to={`/exams/${examId}`}>{exam.title}</Link> / Questions</>}
+        sub={<span data-testid="exam-total">
+          Calculated exam total: <strong>{mark(exam.total_mark)} marks</strong>{parts && ` (${parts})`}{" "}
+          <span className={`pill ${exam.status === "ready" ? "ok" : "warn"}`}>{exam.status === "ready" ? "Ready" : "Draft"}</span>
+        </span>}>
+        <button data-testid="add-question" onClick={() => select("new")}>+ Add Question</button>
+        <button className="primary" type="submit" form="question-form" data-testid="save-question">Save Question</button>
+      </PageHeader>
+      <div className="content">
+        {error && <ErrorBox message={error} onRetry={reload} />}
+        <div className="setup">
+          <nav aria-label="Questions" className="card">
+            <div className="qhead">
+              <h2>Questions ({exam.questions.length})</h2>
+              <span className={`pill ${exam.status === "ready" ? "ok" : "warn"}`}>Total: {mark(exam.total_mark)}</span>
+            </div>
+            <div className="qlist">
+              {exam.questions.map((q) => (
+                <button key={q.id} className={q.id === current ? "selected" : ""} aria-current={q.id === current} onClick={() => select(q.id)}>
+                  <span className="qrow">Question {q.number}
+                    <span className={`pill ${q.complete ? "ok" : "warn"}`}>{mark(q.rubric_total)} / {mark(q.max_mark)} pts</span>
+                  </span>
+                  <span className="excerpt">{q.prompt}</span>
+                  <span className="sr-only">{q.complete ? "Complete" : "Incomplete"}</span>
+                </button>
+              ))}
+              {exam.questions.length === 0 && <p className="state">No questions yet.</p>}
+            </div>
+          </nav>
+          <QuestionForm key={current} examId={examId!} question={question}
+            nextNumber={Math.max(0, ...exam.questions.map((q) => q.number)) + 1}
+            dirty={dirty} setDirty={setDirty}
+            onSaved={async (q) => { setDirty(false); await reload(); setSelected(q.id); }}
+            onDeleted={async () => { setDirty(false); await reload(); setSelected(undefined); }} />
         </div>
-        <Link className="button" to={`/exams/${examId}`}>Go to papers</Link>
-      </div>
-      {error && <ErrorBox message={error} onRetry={reload} />}
-      <div className="split setup">
-        <nav aria-label="Questions" className="qlist">
-          {exam.questions.map((q) => (
-            <button key={q.id} className={q.id === current ? "selected" : ""} aria-current={q.id === current} onClick={() => select(q.id)}>
-              <span>Question {q.number} · {mark(q.max_mark)} marks</span>
-              <span className={`badge ${q.complete ? "ok" : "warn"}`}>{q.complete ? "Complete" : "Incomplete"}</span>
-            </button>
-          ))}
-          {exam.questions.length === 0 && <p className="muted">No questions yet.</p>}
-          <button data-testid="add-question" className={current === "new" ? "selected" : ""} onClick={() => select("new")}>+ Add question</button>
-        </nav>
-        <QuestionForm key={current} examId={examId!} question={question}
-          nextNumber={Math.max(0, ...exam.questions.map((q) => q.number)) + 1}
-          dirty={dirty} setDirty={setDirty}
-          onSaved={async (q) => { setDirty(false); await reload(); setSelected(q.id); }}
-          onDeleted={async () => { setDirty(false); await reload(); setSelected(undefined); }} />
       </div>
     </>
   );
@@ -83,9 +94,10 @@ function QuestionForm({ examId, question, nextNumber, dirty, setDirty, onSaved, 
   const setRow = (key: number, patch: Partial<Row>) => change(setRows)(rows.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
   return (
-    <form className="card" onChange={() => setSaved(false)} onSubmit={async (e) => {
+    <form id="question-form" className="card pad" onChange={() => setSaved(false)} onSubmit={async (e) => {
       if (e.target !== e.currentTarget) return;
       e.preventDefault();
+      if (busy) return;
       setBusy(true);
       setError("");
       try {
@@ -98,50 +110,53 @@ function QuestionForm({ examId, question, nextNumber, dirty, setDirty, onSaved, 
         await onSaved(q);
       } catch (err) { setError(errorText(err)); setBusy(false); }
     }}>
-      <h2>{question ? `Question ${question.number}` : "New question"}</h2>
+      <div className="editorhead">
+        <h2>{question ? `Editing Question ${question.number}` : "New Question"}</h2>
+        <span className={`pill ${rows.length && maxNum > 0 && !mismatch ? "ok" : "warn"}`} role="status" data-testid="rubric-total">
+          Rubric sum: {mark(total)} / {maxNum > 0 ? mark(maxNum) : "—"} · {!rows.length || maxNum <= 0 ? "Incomplete" : mismatch ? "Mismatch" : "Valid"}
+        </span>
+      </div>
+      {mismatch && <div className="alert warn">The rubric total does not match the maximum mark. The question stays a draft until it does.</div>}
       {question && !question.complete && !dirty && (
         <div className="alert warn"><ul>{question.problems.map((p) => <li key={p}>{p}</li>)}</ul></div>
       )}
-      <div className="row">
-        <label>Question number
-          <input type="number" min={1} step={1} required value={number} data-testid="question-number" onChange={(e) => change(setNumber)(e.target.value)} />
+      <div className="promptrow">
+        <label><span className="caps">Question prompt</span>
+          <textarea rows={2} required value={prompt} data-testid="question-prompt" onChange={(e) => change(setPrompt)(e.target.value)} />
         </label>
-        <label>Maximum mark
-          <input type="number" min={0.01} max={1000} step="any" required value={max} data-testid="question-max" onChange={(e) => change(setMax)(e.target.value)} />
-        </label>
+        <div>
+          <label><span className="caps">Maximum mark</span>
+            <input type="number" min={0.01} max={1000} step="any" required value={max} data-testid="question-max" onChange={(e) => change(setMax)(e.target.value)} />
+          </label>
+          <label><span className="caps">Question number</span>
+            <input type="number" min={1} step={1} required value={number} data-testid="question-number" onChange={(e) => change(setNumber)(e.target.value)} />
+          </label>
+        </div>
       </div>
-      <label>Question prompt
-        <textarea rows={3} required value={prompt} data-testid="question-prompt" onChange={(e) => change(setPrompt)(e.target.value)} />
+      <label><span className="caps">Reference model answer</span>
+        <textarea rows={4} value={model} data-testid="model-answer" onChange={(e) => change(setModel)(e.target.value)} />
       </label>
-      <label>Model answer
-        <textarea rows={5} value={model} data-testid="model-answer" onChange={(e) => change(setModel)(e.target.value)} />
-      </label>
-      <fieldset>
-        <legend>Weighted rubric</legend>
-        {rows.length === 0 && <p className="muted">No criteria yet. Add the points a full answer must cover.</p>}
-        {rows.map((r, i) => (
-          <div className="criterion" key={r.key}>
-            <label>Criterion {i + 1}
-              <input required value={r.description} data-testid="criterion-description" onChange={(e) => setRow(r.key, { description: e.target.value })} />
-            </label>
-            <label>Marks
-              <input type="number" min={0.01} max={1000} step="any" required value={r.weight} data-testid="criterion-weight" onChange={(e) => setRow(r.key, { weight: e.target.value })} />
-            </label>
-            <button type="button" aria-label={`Remove criterion ${i + 1}`} onClick={() => change(setRows)(rows.filter((x) => x.key !== r.key))}>Remove</button>
-          </div>
-        ))}
-        <button type="button" data-testid="add-criterion" onClick={() => change(setRows)([...rows, { key: ++rowKey, description: "", weight: "" }])}>Add criterion</button>
-        <p className={mismatch ? "warntext" : "muted"} role="status" data-testid="rubric-total">
-          Rubric total: {mark(total)} / {maxNum > 0 ? mark(maxNum) : "—"} marks
-          {mismatch && ". The rubric does not match the maximum mark; the question stays a draft until it does."}
-        </p>
-      </fieldset>
+      <div className="rubrichead">
+        <span className="caps">Weighted rubric criteria{maxNum > 0 && ` (sum must equal ${mark(maxNum)})`}</span>
+        <button type="button" className="link" data-testid="add-criterion" onClick={() => change(setRows)([...rows, { key: ++rowKey, description: "", weight: "" }])}>+ Add Criterion</button>
+      </div>
+      {rows.length === 0 && <p className="muted">No criteria yet. Add the points a full answer must cover.</p>}
+      {rows.map((r, i) => (
+        <div className="criterion" key={r.key}>
+          <span aria-hidden="true">{i + 1}.</span>
+          <input required aria-label={`Criterion ${i + 1}`} placeholder="What a full answer must say" value={r.description} data-testid="criterion-description" onChange={(e) => setRow(r.key, { description: e.target.value })} />
+          <input type="number" min={0.01} max={1000} step="any" required aria-label={`Marks for criterion ${i + 1}`} placeholder="pts" value={r.weight} data-testid="criterion-weight" onChange={(e) => setRow(r.key, { weight: e.target.value })} />
+          <button type="button" className="sm icon" aria-label={`Remove criterion ${i + 1}`} onClick={() => change(setRows)(rows.filter((x) => x.key !== r.key))}>✕</button>
+        </div>
+      ))}
       {error && <ErrorBox message={error} />}
+      {busy && <p className="muted" role="status">Saving…</p>}
       {saved && <p className="oktext" role="status">Question saved.</p>}
-      <div className="actions end">
-        {question && <button type="button" className="danger" data-testid="delete-question" onClick={() => setConfirming(true)}>Delete question</button>}
-        <button className="primary" disabled={busy} data-testid="save-question">{busy ? "Saving…" : "Save question"}</button>
-      </div>
+      {question && (
+        <div className="actions end">
+          <button type="button" className="danger" data-testid="delete-question" onClick={() => setConfirming(true)}>Delete question</button>
+        </div>
+      )}
       {confirming && question && createPortal(
         <ConfirmDialog title="Delete question" confirmLabel="Delete question" onClose={() => setConfirming(false)}
           onConfirm={async () => { await api(`/questions/${question.id}`, "DELETE"); await onDeleted(); }}>
