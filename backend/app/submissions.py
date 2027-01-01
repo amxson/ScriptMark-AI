@@ -88,6 +88,7 @@ def submission_json(sub: Submission, exam: Exam):
     return {
         "id": sub.id, "label": sub.label, "filename": sub.filename, "stage": sub.stage,
         "job_state": sub.job_state, "message": sub.message, "created_at": sub.created_at.isoformat() + "Z",
+        "updated_at": sub.updated_at.isoformat() + "Z",
         "page_count": len(sub.pages),
         "warnings": [{"page": p.number, **w} for p in sub.pages for w in (p.warnings or [])],
         "needs_mapping": not sub.answers,
@@ -114,21 +115,32 @@ def detail_json(sub: Submission, db: Session):
     }
 
 
-def _store(db: Session, exam: Exam, filename: str, data: bytes, key: str) -> Submission:
-    images = quality.load_pages(data)
-    folder = PurePosixPath("uploads") / str(exam.id) / uuid.uuid4().hex
+def _write_files(exam_id: int, data: bytes, images) -> tuple[Path, str, list[Page]]:
+    """Save the original and its page images in a new folder. Returns (folder, original path, pages)."""
+    folder = PurePosixPath("uploads") / str(exam_id) / uuid.uuid4().hex
     target = database.DATA_DIR / folder
     target.mkdir(parents=True)
     try:
         original = folder / f"original.{quality.sniff(data)}"  # never use the client's name as a path
         (database.DATA_DIR / original).write_bytes(data)
-        sub = Submission(exam_id=exam.id, label=Path(filename).stem[:200] or "paper", filename=filename[:300],
-                         file_path=str(original), upload_key=key)
+        pages = []
         for number, image in enumerate(images, 1):
             path = folder / f"page{number}.png"
             image.save(database.DATA_DIR / path)
-            sub.pages.append(Page(number=number, image_path=str(path), warnings=[], metrics={}))
-        sub.answers = worker.default_mapping(exam, list(range(1, len(images) + 1)))
+            pages.append(Page(number=number, image_path=str(path), warnings=[], metrics={}))
+    except Exception:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    return target, str(original), pages
+
+
+def _store(db: Session, exam: Exam, filename: str, data: bytes, key: str) -> Submission:
+    images = quality.load_pages(data)
+    target, original, pages = _write_files(exam.id, data, images)
+    try:
+        sub = Submission(exam_id=exam.id, label=Path(filename).stem[:200] or "paper", filename=filename[:300],
+                         file_path=original, upload_key=key, pages=pages)
+        sub.answers = worker.default_mapping(exam, [p.number for p in pages])
         db.add(sub)
         db.commit()
         return sub
@@ -272,6 +284,53 @@ def retry(submission_id: int, user: User = Depends(current_user), db: Session = 
         sub.stage = "ocr_extracted"
     _queue(db, sub)
     return submission_json(sub, db.get(Exam, sub.exam_id))
+
+
+@router.post("/submissions/{submission_id}/replace")
+def replace_scan(submission_id: int, file: UploadFile = File(...), user: User = Depends(current_user),
+                 db: Session = Depends(get_db)):
+    """Swap the scan of an existing paper, so a rescan never becomes a second submission."""
+    sub = owned_submission(submission_id, user, db)
+    _idle_only(sub)
+    exam = db.get(Exam, sub.exam_id)
+    name = Path((file.filename or "paper").replace("\\", "/")).name
+    data = file.file.read(quality.MAX_FILE_BYTES + 1)
+    key = hashlib.sha256(data).hexdigest()
+    if key == sub.upload_key:
+        raise HTTPException(409, "This is the same file as the current scan. Choose the new scan.")
+    if db.query(Submission.id).filter_by(exam_id=exam.id, upload_key=key).first():
+        raise HTTPException(409, "This file is already uploaded as another paper in this exam.")
+    try:
+        target, original, pages = _write_files(exam.id, data, quality.load_pages(data))
+    except quality.BadFile as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(500, "The file could not be saved.")
+    old_folder = (database.DATA_DIR / sub.file_path).parent
+    try:
+        # Takes the write lock first, so the worker cannot claim the paper half way through.
+        claimed = db.query(Submission).filter(Submission.id == sub.id, Submission.job_state != "running") \
+            .update({"job_state": "queued", "updated_at": now()}, synchronize_session=False)
+        if not claimed:
+            raise HTTPException(409, "This paper is being processed. Try again in a moment.")
+        sub.answers = []
+        db.flush()  # old answers must be gone before new ones use the same questions
+        sub.pages = pages
+        sub.answers = worker.default_mapping(exam, [p.number for p in pages])
+        sub.filename, sub.file_path, sub.upload_key = name[:300], original, key
+        sub.stage, sub.job_state, sub.message = "uploaded", "queued", ""
+        sub.ignore_quality, sub.attempts = False, 0
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        shutil.rmtree(target, ignore_errors=True)
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(409, "This file is already uploaded as another paper in this exam.")
+        raise
+    shutil.rmtree(old_folder, ignore_errors=True)
+    worker.wake()
+    db.refresh(sub)
+    return submission_json(sub, exam)
 
 
 @router.post("/submissions/{submission_id}/process-anyway")
